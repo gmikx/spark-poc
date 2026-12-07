@@ -314,7 +314,7 @@
    },
    "targets": [
     {
-     "expr": "count(container_last_seen{name=~\"spark-user-.*\"}) or vector(0)",
+     "expr": "count(count by (name) (container_last_seen{name=~\"spark-user-.*\"} > time() - 90)) or vector(0)",
      "refId": "A",
      "legendFormat": "",
      "datasource": {
@@ -785,7 +785,7 @@
    },
    "targets": [
     {
-     "expr": "sum by (name) (rate(container_cpu_usage_seconds_total{name=~\"spark-user-.*\"}[2m]))",
+     "expr": "sum by (name) (rate(container_cpu_usage_seconds_total{name=~\"spark-user-.*\"}[2m])) and on(name) (count by (name) (container_last_seen{name=~\"spark-user-.*\"} > time() - 90))",
      "refId": "A",
      "legendFormat": "{{name}}",
      "datasource": {
@@ -832,7 +832,7 @@
    },
    "targets": [
     {
-     "expr": "container_memory_working_set_bytes{name=~\"spark-user-.*\"}",
+     "expr": "container_memory_working_set_bytes{name=~\"spark-user-.*\"} and on(id, name) (container_last_seen{name=~\"spark-user-.*\"} > time() - 90)",
      "refId": "A",
      "legendFormat": "{{name}}",
      "datasource": {
