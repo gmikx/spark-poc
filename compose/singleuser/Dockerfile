@@ -95,9 +95,12 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
  && git fetch -q --depth 1 https://github.com/ohmyzsh/ohmyzsh.git $OMZ_REF && git checkout -q FETCH_HEAD \
  && rm -rf .git
 COPY zshrc /etc/zsh/zshrc
+# uprawnienia nie mogą zależeć od umask maszyny budującej (przy 007 student nie odczytałby tych plików)
+RUN chmod 0644 /etc/zsh/zshrc
 
 # przykładowe notebooki: cp /opt/spark-examples/*.ipynb ~
 COPY examples /opt/spark-examples
+RUN chmod -R a+rX /opt/spark-examples
 
 USER jovyan
 WORKDIR /home/jovyan/work
