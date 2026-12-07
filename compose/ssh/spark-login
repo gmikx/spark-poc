@@ -27,6 +27,7 @@ try:
     prov.ensure_cassandra_account(user)
     prov.ensure_hdfs_home(user)
     path = prov.write_connection_file(entry.pw_dir, entry.pw_uid, entry.pw_gid, user)
+    prov.ensure_examples(entry.pw_dir, entry.pw_uid, entry.pw_gid)
     log(f"ok {user} {path}")
 except Exception:
     log(f"BLAD {user} (uid={os.getuid()} python={sys.executable} path={sys.path}): {traceback.format_exc()}")

@@ -83,7 +83,10 @@ c.DockerSpawner.remove = True
 c.DockerSpawner.name_template = "spark-user-{username}"
 c.DockerSpawner.cmd = [
     "bash", "-c",
-    "export SPARK_LOCAL_HOSTNAME=$(hostname -i | awk '{print $1}'); exec jupyterhub-singleuser \"$@\"", "--",
+    "export SPARK_LOCAL_HOSTNAME=$(hostname -i | awk '{print $1}'); "
+    # przykłady trafiają do ~/przyklady tylko wtedy, gdy ich tam jeszcze nie ma (zmiany studenta zostają)
+    "mkdir -p \"$HOME/przyklady\" && cp -n /opt/spark-examples/* \"$HOME/przyklady/\" 2>/dev/null; "
+    "exec jupyterhub-singleuser \"$@\"", "--",
 ]
 c.DockerSpawner.notebook_dir = "/home/jovyan/work"
 c.DockerSpawner.volumes = {

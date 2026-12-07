@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import os
+import shutil
 import re
 
 
@@ -129,3 +130,24 @@ def write_connection_file(home, uid, gid, login):
     except OSError:
         pass
     return path
+
+
+def ensure_examples(home, uid, gid, src="/opt/spark-examples"):
+    """Kopiuje przykładowe notebooki do ~/przyklady; istniejących plików nie nadpisuje."""
+    if not os.path.isdir(src):
+        return None
+    dst = os.path.join(home, "przyklady")
+    os.makedirs(dst, exist_ok=True)
+    try:
+        os.chown(dst, uid, gid)
+    except OSError:
+        pass
+    for name in os.listdir(src):
+        target = os.path.join(dst, name)
+        if not os.path.exists(target):
+            shutil.copy(os.path.join(src, name), target)
+            try:
+                os.chown(target, uid, gid)
+            except OSError:
+                pass
+    return dst
