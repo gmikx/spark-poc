@@ -1,0 +1,12 @@
+# Wspólna konfiguracja zsh dla wszystkich użytkowników. oh-my-zsh jest zainstalowany raz w obrazie (/opt/oh-my-zsh),
+# a każdy użytkownik trzyma tylko własny cache i historię w katalogu domowym. Własne ustawienia: ~/.zshrc (czytany po tym pliku).
+export ZSH=/opt/oh-my-zsh
+export ZSH_CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/oh-my-zsh"
+export ZSH_COMPDUMP="$ZSH_CACHE_DIR/.zcompdump-${ZSH_VERSION}"
+mkdir -p "$ZSH_CACHE_DIR/completions" 2>/dev/null
+ZSH_THEME=gentoo
+plugins=(git)
+DISABLE_AUTO_UPDATE=true
+DISABLE_UPDATE_PROMPT=true
+ZSH_DISABLE_COMPFIX=true
+[ -r "$ZSH/oh-my-zsh.sh" ] && source "$ZSH/oh-my-zsh.sh"

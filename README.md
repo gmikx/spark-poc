@@ -182,6 +182,13 @@ Neo4j Community ma jedną bazę i nie ma ról, więc osobnych przestrzeni dla st
 
 Limit jednej aplikacji studenta wynika z `singleuser/spark-defaults.conf` (`spark.cores.max`, `spark.dynamicAllocation.maxExecutors`, `spark.executor.memory`), a nie z rozmiaru maszyny: większy klaster obsługuje więcej studentów naraz, a nie daje jednej aplikacji więcej mocy. Kontener sesji ma limity `USER_MEM_LIMIT` i `USER_CPU_LIMIT` (domyślnie 4G i 2 rdzenie).
 
+### Środowisko studenta: nazwa hosta i powłoka
+
+- Prompt pokazuje `login@spark0` zarówno w terminalu Jupytera, jak i na bramce SSH. Nazwę ustawia `STUDENT_HOSTNAME` (domyślnie `spark0`): `hostname` bramki w `compose.ssh.yaml` i `extra_create_kwargs` spawnera w `hub/jupyterhub_config.py`.
+- zsh z oh-my-zsh (motyw `gentoo`) jest zainstalowany **raz w obrazie**: `/opt/oh-my-zsh` (przypięty commit `OMZ_REF`) i wspólna konfiguracja `/etc/zsh/zshrc` (`singleuser/zshrc`). Użytkownik trzyma tylko własny cache i historię w `~`. Własne ustawienia: `~/.zshrc` (wczytywany po konfiguracji wspólnej).
+- Terminal Jupytera uruchamia zsh przez `SHELL=/usr/bin/zsh`. Na SSH powłoka w LDAP to `/bin/bash`, więc `ssh/zz-zsh.sh` (`/etc/profile.d`) po załadowaniu środowiska przekazuje interaktywną sesję do zsh. `NO_ZSH=1 ssh ...` zostawia bash, a polecenia nieinteraktywne (`ssh host polecenie`) zawsze działają w bash.
+- Pusty `~/.zshrc` tworzony jest automatycznie, bo bez niego zsh uruchamia kreator `zsh-newuser-install` przy pierwszym wejściu.
+
 ### Znaleziska, które mogą dotyczyć prawdziwego środowiska
 
 1. **Login zaczynający się od cyfry** (`4giza`) jest domyślnie odrzucany przez `ldapauthenticator` (`valid_username_regex`). Trzeba rozluźnić wyrażenie regularne. Zrobione w konfiguracji.

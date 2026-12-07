@@ -86,6 +86,8 @@ c.DockerSpawner.cmd = [
     "export SPARK_LOCAL_HOSTNAME=$(hostname -i | awk '{print $1}'); "
     # przykłady trafiają do ~/przyklady tylko wtedy, gdy ich tam jeszcze nie ma (zmiany studenta zostają)
     "mkdir -p \"$HOME/przyklady\" && cp -n /opt/spark-examples/* \"$HOME/przyklady/\" 2>/dev/null; "
+    # pusty ~/.zshrc wyłącza kreator zsh-newuser-install (i jest miejscem na własne ustawienia)
+    "[ -e \"$HOME/.zshrc\" ] || echo '# własne ustawienia zsh (wspólna konfiguracja: /etc/zsh/zshrc)' > \"$HOME/.zshrc\"; "
     "exec jupyterhub-singleuser \"$@\"", "--",
 ]
 c.DockerSpawner.notebook_dir = "/home/jovyan/work"
@@ -143,7 +145,8 @@ def ldap_identity_hook(spawner):
         f.write(f"{spawner.user.name}:x:{uid}:{gid}::{home}:{shell}\n")
     with open(group_file, "w") as f:
         f.write(f"g{gid}:x:{gid}:\n")
-    spawner.extra_create_kwargs = {"user": f"{uid}:{gid}", "working_dir": home}
+    spawner.extra_create_kwargs = {"user": f"{uid}:{gid}", "working_dir": home,
+                                  "hostname": os.environ.get("STUDENT_HOSTNAME", "spark0")}
     spawner.notebook_dir = home
     spawner.environment = {
         **spawner.environment,

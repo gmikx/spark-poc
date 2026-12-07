@@ -11,9 +11,10 @@ RUN apt-get update \
 COPY provision/spark_provision.py /usr/local/lib/spark/spark_provision.py
 COPY ssh/entrypoint.sh ssh/spark-authz ssh/spark-login /usr/local/bin/
 COPY ssh/spark-env.sh /etc/profile.d/spark-env.sh
+COPY ssh/zz-zsh.sh /etc/profile.d/zz-zsh.sh
 COPY ssh/pam-sshd /etc/pam.d/sshd
 RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/spark-authz /usr/local/bin/spark-login \
- && chmod 0644 /etc/profile.d/spark-env.sh /etc/pam.d/sshd \
+ && chmod 0644 /etc/profile.d/spark-env.sh /etc/profile.d/zz-zsh.sh /etc/pam.d/sshd \
  && sed -i 's/^passwd:.*/passwd:         files ldap/; s/^group:.*/group:          files ldap/; s/^shadow:.*/shadow:         files/' /etc/nsswitch.conf
 EXPOSE 22
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

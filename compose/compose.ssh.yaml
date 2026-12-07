@@ -7,7 +7,7 @@ services:
       context: .
       dockerfile: ssh/Dockerfile
     image: spark/ssh-gateway:latest
-    hostname: ssh-gateway
+    hostname: ${STUDENT_HOSTNAME:-spark0}
     depends_on:
       cassandra:
         condition: service_healthy

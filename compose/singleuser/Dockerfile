@@ -85,7 +85,16 @@ ENV SPARK_HOME=/opt/spark \
     HDFS_WEBHDFS=http://namenode:9870 \
     PYSPARK_PYTHON=python3 \
     HOME=/home/jovyan \
-    SHELL=/bin/bash
+    SHELL=/usr/bin/zsh
+
+# zsh i oh-my-zsh instalowane raz w obrazie (wspólna warstwa dla wszystkich kontenerów), konfiguracja w /etc/zsh/zshrc
+ARG OMZ_REF=2dee1cb94f5221de0bc13f4f3fa3680d58207f9e
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends zsh \
+ && rm -rf /var/lib/apt/lists/* \
+ && git init -q /opt/oh-my-zsh && cd /opt/oh-my-zsh \
+ && git fetch -q --depth 1 https://github.com/ohmyzsh/ohmyzsh.git $OMZ_REF && git checkout -q FETCH_HEAD \
+ && rm -rf .git
+COPY zshrc /etc/zsh/zshrc
 
 # przykładowe notebooki: cp /opt/spark-examples/*.ipynb ~
 COPY examples /opt/spark-examples

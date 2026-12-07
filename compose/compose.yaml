@@ -162,6 +162,7 @@ services:
       USER_CPU_LIMIT: ${USER_CPU_LIMIT:-2}
       USER_IDLE_TIMEOUT: ${USER_IDLE_TIMEOUT:-900}
       KERNEL_IDLE_TIMEOUT: ${KERNEL_IDLE_TIMEOUT:-600}
+      STUDENT_HOSTNAME: ${STUDENT_HOSTNAME:-spark0}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - hub-data:/srv/jupyterhub
