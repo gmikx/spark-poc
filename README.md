@@ -176,9 +176,11 @@ Ten sam plik (i te same zmienne `CASSANDRA_*`, `NEO4J_*`) dostają też notebook
 
 Neo4j Community ma jedną bazę i nie ma ról, więc osobnych przestrzeni dla studentów nie tworzymy. Wszyscy używają jednego konta (`neo4j`), a dane w Neo4j traktujemy jako tymczasowe, wejście do obliczeń. Rozdzielenie robi konwencja: grafy projekcji GDS (w pamięci) nazywa się z prefiksem studenta (`graph_prefix` w `connection.json` i zmienna `NEO4J_GRAPH_PREFIX`, np. `u4bob_siec`), a etykiety węzłów warto poprzedzać tym samym prefiksem. Biblioteka GDS (wersja Community) jest instalowana przy pierwszym starcie kontenera (wymaga dostępu do internetu) i trzymana w wolumenie `neo4j-plugins`. Sprawdzone: `gds.graph.project`, `gds.pageRank.stream`, `gds.wcc.stream`. Wersja Community ma ograniczenia (m.in. współbieżność do 4 wątków). Jest to rozdzielenie konwencjonalne, a nie wymuszone: student może zobaczyć i zmienić cudze dane.
 
-### Dwa workery Sparka
+### Cztery workery Sparka i limity na studenta
 
-`compose.yaml` zawiera `spark-worker` i `spark-worker-2` (po `SPARK_WORKER_CORES` rdzeni i `SPARK_WORKER_MEMORY` pamięci). Master rozkłada executory na oba (sprawdzone: zadanie z dwoma executorami dało po jednym na każdym workerze).
+`compose.yaml` zawiera `spark-worker` .. `spark-worker-4` (każdy po `SPARK_WORKER_CORES` rdzeni i `SPARK_WORKER_MEMORY` pamięci z `.env`). Przykład dla VM 24 rdzenie / 125 GB (spark0): `SPARK_WORKER_CORES=4`, `SPARK_WORKER_MEMORY=14g` (razem 16 rdzeni i 56 GB, reszta dla baz, HDFS, huba i sesji studentów). Wolumeny `spark-local-worker3` i `-worker4` wymagają katalogów w `DATA_DIR` (patrz `compose.data.yaml`).
+
+Limit jednej aplikacji studenta wynika z `singleuser/spark-defaults.conf` (`spark.cores.max`, `spark.dynamicAllocation.maxExecutors`, `spark.executor.memory`), a nie z rozmiaru maszyny: większy klaster obsługuje więcej studentów naraz, a nie daje jednej aplikacji więcej mocy. Kontener sesji ma limity `USER_MEM_LIMIT` i `USER_CPU_LIMIT` (domyślnie 4G i 2 rdzenie).
 
 ### Znaleziska, które mogą dotyczyć prawdziwego środowiska
 
@@ -279,6 +281,16 @@ docker compose -p spark-node -f compose.node.yaml --env-file .env.node up -d --b
 
 Transport: wss (wstunnel, przez nginx) -> `ssh -w` (tun L3) -> kontener `wan-gw` z proxy-ARP, który wystawia `NODE_IP` w podsieci `10.77.0.0/24`. Dzięki temu driver, executory i master widzą się po zwykłych adresach IP. Sprawdzone: job PySpark z executorami na obu node'ach. Szablony vhostów nginx: `nginx/`.
 
+### Dołączenie większej maszyny jako 4 workery (testy wydajności)
+
+`compose.node.yaml` stawia na dołączanej maszynie 4 procesy workera (`spark-worker`..`spark-worker-4`) za jednym tunelem, każdy po `SPARK_WORKER_CORES`/`SPARK_WORKER_MEMORY` z `.env.node` (patrz komentarz w `.env.node.example` z przykładem dla hosta 24 rdzenie / 128 GB). Jeśli potrzebny tylko jeden worker, usuń serwisy `spark-worker-2/3/4` i ich wolumeny z `compose.node.yaml`.
+
+Włączenie na serwerze głównym (`spark0`):
+1. Dopisz `compose.cluster.yaml` do `STACK_FILES` w `.env` i ustaw `WAN_PATH_SECRET` (`openssl rand -hex 16`), jeśli jeszcze nie ustawiony.
+2. Odbierz klucz publiczny SSH z dołączanej maszyny i dopisz go do `wan/authorized_keys`.
+3. Na czas testu zatrzymaj lokalne workery na `spark0` (`spark-worker`, `spark-worker-2`), żeby nie liczyć zasobów dwa razy w jednym klastrze.
+4. Wdróż (`./stack.sh up`), potem na dołączanej maszynie: `cp .env.node.example .env.node` (ustaw `NODE_IP`, `WAN_URL` na adres `spark0`, `WAN_PATH_SECRET`, sizing workerów) i `docker compose -p spark-node -f compose.node.yaml --env-file .env.node up -d --build`.
+
 ## HDFS (compose.hdfs.yaml)
 
 Wspólny system plików dla sterowników i executorów Sparka (NameNode + DataNode, replikacja 1, dane w `hdfs-name` i `hdfs-data`).
@@ -288,6 +300,10 @@ Wspólny system plików dla sterowników i executorów Sparka (NameNode + DataNo
 - Narzędzia w notebooku i na bramce SSH: `hdfs dfs -put plik.csv .`, `hdfs dfs -ls`, `hdfs dfs -get ...` oraz moduł `sparkhdfs` (`fs = sparkhdfs.client(); fs.upload("a.csv", "lokalny.csv")`).
 - Uwierzytelnianie bez Kerberosa: HDFS wierzy nazwie użytkownika. Superużytkownik ma tajną nazwę `HDFS_ADMIN_USER` (znają ją tylko hub i bramka). Student może podać nazwę innego studenta, więc izolacja jest „z zaufania”; pełna wymagałaby Kerberosa.
 - Iceberg na klastrze: katalog `ice` (`hdfs://namenode:8020/warehouse`), np. `CREATE TABLE ice.db.t (id bigint) USING iceberg`.
+
+### Szybkość i przykład użycia
+- Polecenie `hdfs dfs` uruchamia za każdym razem JVM klienta Hadoopa. Wrapper używa zawężonego classpath (shaded klient) i szybkich flag JVM, co skraca jedno polecenie z ok. 5 s do ok. 2 s. W Pythonie szybciej jest użyć `sparkhdfs.client()` (WebHDFS, bez JVM, odpowiedź w ułamku sekundy). Sam transfer jest szybki (100 MB w ok. 2 s).
+- Przykładowy notebook: `/opt/spark-examples/Spark_HDFS_Cassandra_Neo4j.ipynb` w obrazie (`cp /opt/spark-examples/*.ipynb ~`). Pokazuje start sesji, zapis i odczyt w HDFS, wgranie i pobranie pliku, Cassandrę i Neo4j.
 
 ## Monitoring i panele administracyjne (compose.monitoring.yaml)
 

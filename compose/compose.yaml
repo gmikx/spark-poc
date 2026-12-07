@@ -59,6 +59,40 @@ services:
     volumes:
       - spark-local-worker2:/tmp/spark
 
+  spark-worker-3:
+    restart: always
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    image: spark/spark-node:latest
+    depends_on: [spark-master]
+    command: /opt/spark/sbin/start-worker.sh spark://spark-master:7077
+    environment:
+      <<: *spark-env
+      SPARK_WORKER_CORES: ${SPARK_WORKER_CORES:-2}
+      SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY:-2g}
+      SPARK_LOCAL_DIRS: /tmp/spark
+      SPARK_WORKER_DIR: /tmp/spark/work
+    volumes:
+      - spark-local-worker3:/tmp/spark
+
+  spark-worker-4:
+    restart: always
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    image: spark/spark-node:latest
+    depends_on: [spark-master]
+    command: /opt/spark/sbin/start-worker.sh spark://spark-master:7077
+    environment:
+      <<: *spark-env
+      SPARK_WORKER_CORES: ${SPARK_WORKER_CORES:-2}
+      SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY:-2g}
+      SPARK_LOCAL_DIRS: /tmp/spark
+      SPARK_WORKER_DIR: /tmp/spark/work
+    volumes:
+      - spark-local-worker4:/tmp/spark
+
   cassandra:
     restart: always
     logging:
@@ -124,8 +158,8 @@ services:
       POC_PASSWORD: ${POC_PASSWORD:-poc}
       POC_USERS: ${POC_USERS:-alice,bob,admin}
       POC_ADMINS: ${POC_ADMINS:-admin}
-      USER_MEM_LIMIT: ${USER_MEM_LIMIT:-2G}
-      USER_CPU_LIMIT: ${USER_CPU_LIMIT:-1}
+      USER_MEM_LIMIT: ${USER_MEM_LIMIT:-4G}
+      USER_CPU_LIMIT: ${USER_CPU_LIMIT:-2}
       USER_IDLE_TIMEOUT: ${USER_IDLE_TIMEOUT:-900}
       KERNEL_IDLE_TIMEOUT: ${KERNEL_IDLE_TIMEOUT:-600}
     volumes:
@@ -153,6 +187,8 @@ volumes:
   spark-local-master:
   spark-local-worker:
   spark-local-worker2:
+  spark-local-worker3:
+  spark-local-worker4:
   cassandra-data:
   neo4j-data:
   neo4j-plugins:

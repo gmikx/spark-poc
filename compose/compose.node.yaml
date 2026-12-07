@@ -1,6 +1,16 @@
 # Dołączany node obliczeniowy (uruchamiany na innej maszynie, np. laptopie).
 # Wymaga .env.node (patrz .env.node.example) oraz wan/id_ed25519.
 # docker compose -p spark-node -f compose.node.yaml --env-file .env.node up -d --build
+#
+# Cztery procesy workera za jednym tunelem (jeden NODE_IP, różne porty WebUI/RPC) - do
+# testów na jednej większej maszynie (np. 128 GB / 24 rdzenie -> 4 x cores/memory z
+# .env.node). Jeśli potrzebny tylko jeden worker, usuń serwisy spark-worker-2/3/4 i
+# odpowiadające im wolumeny.
+x-node-env: &node-env
+  SPARK_NO_DAEMONIZE: "true"
+  SPARK_LOCAL_HOSTNAME: ${NODE_IP}
+  SPARK_PUBLIC_DNS: ${NODE_IP}
+
 services:
   tunnel:
     build: ./wan
@@ -41,9 +51,9 @@ services:
         printf '10.77.0.10 spark-master\n10.77.0.11 cassandra\n10.77.0.12 neo4j\n' >> /etc/hosts
         exec setpriv --reuid=1000 --regid=1000 --clear-groups /opt/spark/sbin/start-worker.sh spark://spark-master:7077
     environment:
-      SPARK_NO_DAEMONIZE: "true"
-      SPARK_LOCAL_HOSTNAME: ${NODE_IP}
-      SPARK_PUBLIC_DNS: ${NODE_IP}
+      <<: *node-env
+      SPARK_WORKER_PORT: "7078"
+      SPARK_WORKER_WEBUI_PORT: "8081"
       SPARK_WORKER_CORES: ${SPARK_WORKER_CORES:-2}
       SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY:-2g}
       SPARK_LOCAL_DIRS: /tmp/spark
@@ -52,5 +62,83 @@ services:
       - spark-local:/tmp/spark
     restart: always
 
+  spark-worker-2:
+    build: ./singleuser
+    image: spark/spark-node:latest
+    network_mode: "service:tunnel"
+    depends_on:
+      tunnel: {condition: service_healthy}
+    user: root
+    command:
+      - bash
+      - -c
+      - |
+        printf '10.77.0.10 spark-master\n10.77.0.11 cassandra\n10.77.0.12 neo4j\n' >> /etc/hosts
+        exec setpriv --reuid=1000 --regid=1000 --clear-groups /opt/spark/sbin/start-worker.sh spark://spark-master:7077
+    environment:
+      <<: *node-env
+      SPARK_WORKER_PORT: "7079"
+      SPARK_WORKER_WEBUI_PORT: "8082"
+      SPARK_WORKER_CORES: ${SPARK_WORKER_CORES:-2}
+      SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY:-2g}
+      SPARK_LOCAL_DIRS: /tmp/spark
+      SPARK_WORKER_DIR: /tmp/spark/work
+    volumes:
+      - spark-local-2:/tmp/spark
+    restart: always
+
+  spark-worker-3:
+    build: ./singleuser
+    image: spark/spark-node:latest
+    network_mode: "service:tunnel"
+    depends_on:
+      tunnel: {condition: service_healthy}
+    user: root
+    command:
+      - bash
+      - -c
+      - |
+        printf '10.77.0.10 spark-master\n10.77.0.11 cassandra\n10.77.0.12 neo4j\n' >> /etc/hosts
+        exec setpriv --reuid=1000 --regid=1000 --clear-groups /opt/spark/sbin/start-worker.sh spark://spark-master:7077
+    environment:
+      <<: *node-env
+      SPARK_WORKER_PORT: "7080"
+      SPARK_WORKER_WEBUI_PORT: "8083"
+      SPARK_WORKER_CORES: ${SPARK_WORKER_CORES:-2}
+      SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY:-2g}
+      SPARK_LOCAL_DIRS: /tmp/spark
+      SPARK_WORKER_DIR: /tmp/spark/work
+    volumes:
+      - spark-local-3:/tmp/spark
+    restart: always
+
+  spark-worker-4:
+    build: ./singleuser
+    image: spark/spark-node:latest
+    network_mode: "service:tunnel"
+    depends_on:
+      tunnel: {condition: service_healthy}
+    user: root
+    command:
+      - bash
+      - -c
+      - |
+        printf '10.77.0.10 spark-master\n10.77.0.11 cassandra\n10.77.0.12 neo4j\n' >> /etc/hosts
+        exec setpriv --reuid=1000 --regid=1000 --clear-groups /opt/spark/sbin/start-worker.sh spark://spark-master:7077
+    environment:
+      <<: *node-env
+      SPARK_WORKER_PORT: "7081"
+      SPARK_WORKER_WEBUI_PORT: "8084"
+      SPARK_WORKER_CORES: ${SPARK_WORKER_CORES:-2}
+      SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY:-2g}
+      SPARK_LOCAL_DIRS: /tmp/spark
+      SPARK_WORKER_DIR: /tmp/spark/work
+    volumes:
+      - spark-local-4:/tmp/spark
+    restart: always
+
 volumes:
   spark-local:
+  spark-local-2:
+  spark-local-3:
+  spark-local-4:

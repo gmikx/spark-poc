@@ -3,4 +3,10 @@
 # Ścieżki względne dotyczą katalogu /user/<login>, a użytkownik to HADOOP_USER_NAME (ustawiany przy logowaniu).
 [ "${1:-}" = dfs ] && shift
 [ $# -gt 0 ] || { echo "użycie: hdfs dfs <polecenie>   np. hdfs dfs -put plik.csv .   |   hdfs dfs -ls"; exit 1; }
-exec java -Dlog4j2.configurationFile=/opt/spark/conf/log4j2.properties -cp "/opt/spark/conf:/opt/spark/jars/*" org.apache.hadoop.fs.FsShell "$@"
+# zawężony classpath (shaded klient Hadoopa) i szybki start JVM: ok. 2 s zamiast ok. 5 s przy pełnym jars/*
+J=/opt/spark/jars
+CP=/opt/spark/conf
+for pat in hadoop-client-api-*.jar hadoop-client-runtime-*.jar commons-logging-*.jar log4j-api-2*.jar log4j-core-2*.jar log4j-slf4j2-impl-*.jar slf4j-api-*.jar; do
+  for f in $J/$pat; do [ -e "$f" ] && CP="$CP:$f"; done
+done
+exec java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Xshare:auto -Dlog4j2.configurationFile=/opt/spark/conf/log4j2.properties -cp "$CP" org.apache.hadoop.fs.FsShell "$@"

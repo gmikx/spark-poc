@@ -18,8 +18,11 @@ while true; do
     ip link set "tun$ID" up
     ip route replace "${CLUSTER_SUBNET:-10.77.0.0/24}" dev "tun$ID" src "$NODE_IP"
   ) &
-  sleep infinity | $SSH -w "$ID:$ID" root@127.0.0.1 \
-    "ip addr add 10.254.$ID.1 peer 10.254.$ID.2 dev tun$ID && ip link set tun$ID up && ip route replace $NODE_IP/32 dev tun$ID && exec cat >/dev/null"
+  # stdin ssh trzymany otwarty przez sleep poza potokiem (w potoku `sleep infinity | ssh` pętla nigdy by nie ruszyła po zerwaniu)
+  exec 3< <(exec sleep infinity); SLP=$!
+  $SSH -w "$ID:$ID" root@127.0.0.1 \
+    "ip addr add 10.254.$ID.1 peer 10.254.$ID.2 dev tun$ID && ip link set tun$ID up && ip route replace $NODE_IP/32 dev tun$ID && exec cat >/dev/null" <&3
+  kill $SLP 2>/dev/null; exec 3<&-
   echo "tunel rozlaczony, ponawiam za 5 s" >&2
   kill $WS 2>/dev/null; wait 2>/dev/null
   sleep 5

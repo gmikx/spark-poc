@@ -3,13 +3,18 @@ FROM apache/spark:3.5.9-java17-python3
 USER root
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends python3-pip python3-venv curl git ca-certificates libopenblas0 \
+ && apt-get install -y --no-install-recommends python3-pip python3-venv curl git ca-certificates libopenblas0 libnss-wrapper \
  && rm -rf /var/lib/apt/lists/*
 
-RUN pip3 install --no-cache-dir \
+# jary pip-owego pyspark zastępujemy dowiązaniem do jarów Sparka z obrazu bazowego (ta sama wersja, SPARK_HOME wskazuje na /opt/spark)
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip3 install \
       "jupyterhub==5.*" jupyterlab notebook ipykernel \
       pyspark==3.5.9 pandas pyarrow matplotlib \
-      cassandra-driver neo4j findspark hdfs
+      cassandra-driver neo4j findspark hdfs \
+ && PYSPARK_DIR=$(python3 -c "import pyspark, os; print(os.path.dirname(pyspark.__file__))") \
+ && rm -rf "$PYSPARK_DIR/jars" \
+ && ln -s /opt/spark/jars "$PYSPARK_DIR/jars"
 
 ENV COURSIER_CACHE=/opt/coursier-cache
 ARG ALMOND_VERSION=0.14.1
@@ -82,8 +87,8 @@ ENV SPARK_HOME=/opt/spark \
     HOME=/home/jovyan \
     SHELL=/bin/bash
 
-RUN apt-get update && apt-get install -y --no-install-recommends libnss-wrapper \
- && rm -rf /var/lib/apt/lists/*
+# przykładowe notebooki: cp /opt/spark-examples/*.ipynb ~
+COPY examples /opt/spark-examples
 
 USER jovyan
 WORKDIR /home/jovyan/work

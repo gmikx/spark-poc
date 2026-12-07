@@ -1,0 +1,14 @@
+# kontekst budowania hub i ssh potrzebuje tylko hub/, ssh/ i provision/
+.env*
+*.yaml
+*.sh
+access
+admin-auth
+dashboard
+hdfs
+ldap
+monitoring
+nfs
+proxy
+singleuser
+wan

@@ -15,7 +15,7 @@ scrape_configs:
     static_configs: [{targets: ["spark-master:8080"]}]
   - job_name: spark-worker
     metrics_path: /metrics/prometheus/
-    static_configs: [{targets: ["spark-worker:8081", "spark-worker-2:8081"]}]
+    static_configs: [{targets: ["spark-worker:8081", "spark-worker-2:8081", "spark-worker-3:8081", "spark-worker-4:8081"]}]
   - job_name: hdfs-namenode
     static_configs: [{targets: ["namenode:9101"]}]
   - job_name: hdfs-datanode
