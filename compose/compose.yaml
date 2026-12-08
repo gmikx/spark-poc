@@ -105,6 +105,8 @@ services:
     environment:
       MAX_HEAP_SIZE: 512M
       HEAP_NEWSIZE: 128M
+      # nazwa klastra pokazuje się m.in. w cqlsh; zapisana jest też w danych, więc na istniejącej bazie zmienia ją stack.sh (cassandra-rename)
+      CASSANDRA_CLUSTER_NAME: ${CASSANDRA_CLUSTER_NAME:-Spark Cluster}
     ports:
       - "${BIND_ADDR:-0.0.0.0}:9042:9042"
     volumes:

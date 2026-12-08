@@ -182,6 +182,10 @@ Neo4j Community ma jedną bazę i nie ma ról, więc osobnych przestrzeni dla st
 
 Limit jednej aplikacji studenta wynika z `singleuser/spark-defaults.conf` (`spark.cores.max`, `spark.dynamicAllocation.maxExecutors`, `spark.executor.memory`), a nie z rozmiaru maszyny: większy klaster obsługuje więcej studentów naraz, a nie daje jednej aplikacji więcej mocy. Kontener sesji ma limity `USER_MEM_LIMIT` i `USER_CPU_LIMIT` (domyślnie 4G i 2 rdzenie).
 
+### Nazwa klastra Cassandry
+
+Nazwa (domyślnie `Spark Cluster`, zmienna `CASSANDRA_CLUSTER_NAME`) widać m.in. w banerze `cqlsh` ("Connected to Spark Cluster at ..."). Jest zapisana w konfiguracji **i** w danych bazy (`system.local`), a Cassandra odmawia startu, gdy się różnią (`Saved cluster name ... != configured name ...`, kod 100; przy `restart: always` pętla restartów). Dlatego na istniejącej bazie nazwy nie zmienia się samą zmienną: `./stack.sh cassandra-rename` najpierw zmienia nazwę zapisaną w danych (zapytaniem CQL, hasło administratora trafia do `cqlsh` plikiem, nie argumentem), robi `nodetool flush system`, a potem odtwarza kontener z nową konfiguracją. Dane zostają, baza jest niedostępna ok. minuty. To samo robi automatycznie początek `./stack.sh up`, więc wdrożenie po zmianie nazwy w compose nie zostawi Cassandry w pętli. Na świeżej instalacji nic nie trzeba robić.
+
 ### CQL z terminala (`cqlsh`)
 
 W obrazie jest `cqlsh` 6.2.2 (pakiet z PyPI, działa z Cassandrą 5.0). Polecenie `cqlsh` to nakładka (`singleuser/cqlsh-wrapper`): czyta host, użytkownika, hasło i keyspace z `~/.config/spark/connection.json` i uruchamia `cqlsh-real` w swoim keyspace. Argumenty przechodzą dalej (`cqlsh -e "..."`, `cqlsh -f skrypt.cql`). Hasło trafia do `cqlsh` przez tymczasowy plik w katalogu `700` (usuwany przy wyjściu), a nie przez argumenty, bo na bramce SSH procesy innych użytkowników są widoczne w `ps`. Rola studenta ma uprawnienia tylko we własnym keyspace (cudzy i `system_auth` zwracają `Unauthorized`). Przy starcie `cqlsh` wypisuje ostrzeżenie, że został zbudowany dla 5.0.0, a serwer to 5.0.9; jest kosmetyczne.

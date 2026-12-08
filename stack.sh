@@ -9,6 +9,7 @@
 #   ./stack.sh status      stan kontenerów, workerów Sparka i sesji studentów
 #   ./stack.sh logs [usługa]   logi (na żywo)
 #   ./stack.sh down        usuń kontenery i sieć (wolumeny z danymi zostają)
+#   ./stack.sh cassandra-rename   zmień nazwę klastra Cassandry na działającej bazie (dane zostają, krótka przerwa bazy)
 #
 # Zestaw plików compose można zmienić w .env: STACK_FILES="compose.yaml compose.ldap.yaml compose.ldap-demo.yaml compose.ssh.yaml"
 # (dodaj compose.cluster.yaml, żeby przyjmować dodatkowe node'y, compose.nfs.yaml dla symulowanego NFS; usuń compose.ssh.yaml, żeby pominąć bramkę SSH, usuń compose.ldap-demo.yaml przy prawdziwym LDAP-ie: LDAP_URI w .env).
@@ -28,6 +29,29 @@ remove_sessions() {
   [ -z "$ids" ] || docker rm -f $ids >/dev/null
 }
 
+# Nazwa klastra Cassandry jest zapisana w jej danych i przy niezgodnej z konfiguracją baza odmawia startu (w pętli przy restart: always).
+# Dlatego jeśli działająca baza ma inną nazwę niż skonfigurowana (CASSANDRA_CLUSTER_NAME), najpierw zmieniamy nazwę zapisaną w danych.
+# Wywoływane przed każdym "up", więc zmiana nazwy w compose nie psuje wdrożenia. Nie restartuje bazy (robi to kolejny "up").
+cassandra_sync_name() {
+  local configured cid current pass new
+  configured=$("${DC[@]}" config 2>/dev/null | sed -n 's/^ *CASSANDRA_CLUSTER_NAME: *//p' | head -1 | tr -d "\"'")
+  [ -n "$configured" ] || return 0
+  cid=$("${DC[@]}" ps -q cassandra 2>/dev/null | head -1)
+  [ -n "$cid" ] || return 0
+  current=$(docker exec "$cid" nodetool describecluster 2>/dev/null | sed -n 's/^[[:space:]]*Name: *//p' | head -1)
+  { [ -n "$current" ] && [ "$current" != "$configured" ]; } || return 0
+  echo "Cassandra: zmieniam zapisaną nazwę klastra '$current' -> '$configured'"
+  pass=$(sed -n 's/^CASSANDRA_ADMIN_PASSWORD=//p' .env | tail -1 | tr -d '"')
+  # hasło do pliku w kontenerze, nie w argumentach (ps na hoście widzi procesy kontenerów)
+  printf '[PlainTextAuthProvider]\nusername = cassandra\npassword = %s\n' "${pass:-cassandra}" \
+    | docker exec -i "$cid" sh -c 'umask 077; cat > /tmp/stack.cred'
+  new=${configured//\'/\'\'}
+  docker exec "$cid" cqlsh --credentials /tmp/stack.cred -e "UPDATE system.local SET cluster_name = '$new' WHERE key = 'local';" \
+    || { docker exec "$cid" rm -f /tmp/stack.cred; return 1; }
+  docker exec "$cid" rm -f /tmp/stack.cred
+  docker exec "$cid" nodetool flush system
+}
+
 bring_up() {
   # Wolumen NFS montuje demon Dockera przy tworzeniu kontenera, więc serwer NFS musi działać wcześniej.
   [ "$HAS_NFS" = 1 ] && "${DC[@]}" up -d nfs "$@" && sleep 5
@@ -36,11 +60,16 @@ bring_up() {
 
 CMD=${1:-status}; shift || true
 case "$CMD" in
-  up)      "${DC[@]}" build spark-master   # obraz spark-node jest bazą dla bramki SSH
+  up)      cassandra_sync_name
+           "${DC[@]}" build spark-master   # obraz spark-node jest bazą dla bramki SSH
            [ "$HAS_NFS" = 1 ] && "${DC[@]}" up -d --build nfs && sleep 5
            "${DC[@]}" up -d --build --wait --wait-timeout 900
            # sprzątanie po przebudowach: obrazy bez tagu i cache budowania starszy niż doba
            docker image prune -f >/dev/null; docker builder prune -f --filter until=24h >/dev/null ;;
+  cassandra-rename)
+           cassandra_sync_name
+           "${DC[@]}" up -d --no-deps --wait --wait-timeout 600 cassandra
+           docker exec "$("${DC[@]}" ps -q cassandra | head -1)" nodetool describecluster | sed -n 's/^[[:space:]]*Name: */Nazwa klastra Cassandry: /p' ;;
   start)   bring_up ;;
   stop)    remove_sessions; "${DC[@]}" stop ;;
   restart) remove_sessions; "${DC[@]}" stop; bring_up ;;
