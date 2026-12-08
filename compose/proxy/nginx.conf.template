@@ -15,6 +15,13 @@ map $http_host $neo4j_bolt_host {
     default      $http_host:443;
 }
 
+# adres powrotu po zalogowaniu do /admin/: tylko bezpieczne znaki, bez parametrów. Bierzemy surowy $request_uri, bo zdekodowany $uri
+# w nagłówku Location pozwalałby wstrzyknąć CRLF, a $uri bywa już przepisany przez rewrite w lokalizacji panelu
+map $request_uri $admin_login_next {
+    default                                                 /admin/;
+    "~^(?<safe>/admin/[A-Za-z0-9_./~-]*)(?:\?.*)?$"          $safe;
+}
+
 # wejście na /neo4j/ bez parametrów -> przekierowanie z gotowym adresem połączenia (zasoby Browsera nie mają parametrów)
 map "$uri?$args" $neo4j_needs_redirect {
     "/neo4j/?"  1;
@@ -78,7 +85,7 @@ server {
         add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ws: wss:; base-uri 'none'; object-src 'none'; frame-ancestors 'none'" always;
     }
 
-    # Panele administracyjne pod /admin/: logowanie kontem LDAP administratora (bramka admin-auth)
+    # Panele administracyjne pod /admin/: logowanie kontem LDAP administratora (bramka admin-auth, formularz + ciasteczko)
     location = /_auth {
         internal;
         resolver 127.0.0.11 valid=10s;
@@ -89,12 +96,30 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
     }
 
+    # logowanie formularzem i wylogowanie (ciasteczko sesji; Basic auth nie pozwala się wylogować)
+    location = /admin/login {
+        resolver 127.0.0.11 valid=10s;
+        set $auth http://admin-auth:8080;
+        proxy_pass $auth;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+    location = /admin/logout {
+        resolver 127.0.0.11 valid=10s;
+        set $auth http://admin-auth:8080;
+        proxy_pass $auth;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+    location @admin_login { return 302 /admin/login?next=$admin_login_next; }
+
     location = /admin { return 301 /admin/; }
     location ^~ /admin/ {
         resolver 127.0.0.11 valid=10s;
         limit_req zone=admin burst=300 nodelay;
         auth_request /_auth;
         auth_request_set $webuser $upstream_http_x_webauth_user;
+        error_page 401 = @admin_login;
 
         location = /admin/ { return 302 /admin/grafana/; }
 

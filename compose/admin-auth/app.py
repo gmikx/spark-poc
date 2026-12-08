@@ -1,16 +1,19 @@
 """Bramka logowania do paneli administracyjnych (nginx auth_request).
 
-Logowanie: login i hasło z LDAP-a (Basic). Dostęp mają tylko administratorzy: konta z HUB_ADMINS albo członkowie
-grupy ADMIN_GROUP na serwerze (plik group hosta, czytany przy każdym żądaniu, więc usermod -aG działa bez restartu).
-Po sukcesie zwraca X-WEBAUTH-USER (Grafana loguje się z tego nagłówka).
+Logowanie formularzem (/admin/login): login i hasło z LDAP-a, po sukcesie podpisane ciasteczko sesji (HttpOnly). Basic auth
+celowo nie jest używane, bo przeglądarka nie potrafi się z niego wylogować. Wylogowanie to /admin/logout (kasuje ciasteczko).
+Dostęp mają tylko administratorzy: konta z HUB_ADMINS albo członkowie grupy ADMIN_GROUP na serwerze (plik group hosta,
+czytany przy każdym żądaniu, więc usermod -aG działa bez restartu; usunięcie z grupy działa od razu).
+/_auth (dla nginx auth_request) zwraca X-WEBAUTH-USER (Grafana loguje się z tego nagłówka) albo 401 bez WWW-Authenticate.
 """
-import base64
 import hashlib
+import hmac
+import html
 import os
 import ssl
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from ldap3 import Connection, Server, Tls
 from ldap3.utils.conv import escape_filter_chars
@@ -25,10 +28,13 @@ VERIFY = os.environ.get("LDAP_TLS_REQCERT", "demand") not in ("allow", "never")
 GROUP_FILE = os.environ.get("ACCESS_GROUP_FILE", "/host-etc/group")
 ADMIN_GROUP = os.environ.get("ADMIN_GROUP", "sparkadmins")
 STATIC_ADMINS = {a.strip() for a in os.environ.get("HUB_ADMINS", "").split(",") if a.strip()}
-MAX_FAILS, WINDOW, CACHE_TTL = 5, 300, 60
+MAX_FAILS, WINDOW = 5, 300
+COOKIE = "spark_admin"
+SESSION_TTL = int(os.environ.get("ADMIN_SESSION_TTL", "28800"))
+# bez ustawionego sekretu każdy start tworzy nowy, czyli restart wylogowuje wszystkich (sesje trzymamy tylko w ciasteczku)
+SECRET = (os.environ.get("ADMIN_SESSION_SECRET") or "").encode() or os.urandom(32)
 
 fails = {}
-cache = {}
 
 
 def log(msg):
@@ -66,51 +72,121 @@ def ldap_ok(login, password):
         return False
 
 
+def sign(login, expires):
+    return hmac.new(SECRET, f"{login}\0{expires}".encode(), hashlib.sha256).hexdigest()
+
+
+def make_token(login):
+    expires = int(time.time()) + SESSION_TTL
+    return f"{login}:{expires}:{sign(login, expires)}"
+
+
+def session_user(cookie_header):
+    """Login z ważnego ciasteczka sesji, a jeśli go nie ma, wygasło, jest sfałszowane lub konto przestało być adminem: None."""
+    for part in (cookie_header or "").split(";"):
+        name, _, value = part.strip().partition("=")
+        if name != COOKIE:
+            continue
+        login, _, rest = value.partition(":")
+        expires, _, signature = rest.partition(":")
+        if not (login and expires.isdigit() and signature):
+            return None
+        if int(expires) < time.time() or not hmac.compare_digest(signature, sign(login, expires)):
+            return None
+        return login if login in admins() else None
+    return None
+
+
+def safe_next(target):
+    """Dozwolone tylko przekierowania wewnątrz /admin/ (bez //, .., znaków sterujących)."""
+    if target.startswith("/admin/") and "//" not in target and ".." not in target and "\\" not in target and all(c >= " " for c in target):
+        return target
+    return "/admin/"
+
+
+PAGE = """<!doctype html><html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Panel administracyjny</title><style>
+body{{font-family:system-ui,sans-serif;background:#f4f5f7;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0}}
+form{{background:#fff;padding:2rem;border-radius:8px;box-shadow:0 2px 12px #0002;width:300px}}
+h1{{font-size:1.2rem;margin:0 0 1rem}}label{{display:block;margin:.8rem 0 .2rem;font-size:.9rem}}
+input{{width:100%;box-sizing:border-box;padding:.5rem;font-size:1rem}}button{{margin-top:1.2rem;width:100%;padding:.6rem;font-size:1rem;cursor:pointer}}
+.err{{color:#b00020;margin:0 0 .8rem;font-size:.9rem}}</style></head><body>
+<form method="post" action="/admin/login"><h1>Panel administracyjny</h1>{error}
+<input type="hidden" name="next" value="{next}">
+<label for="login">Login</label><input id="login" name="login" autocomplete="username" autofocus required>
+<label for="password">Hasło</label><input id="password" name="password" type="password" autocomplete="current-password" required>
+<button type="submit">Zaloguj</button></form></body></html>"""
+
+
 class Handler(BaseHTTPRequestHandler):
-    def reply(self, code, headers=()):
+    def reply(self, code, headers=(), body=b""):
         self.send_response(code)
         for k, v in headers:
             self.send_header(k, v)
-        self.send_header("Content-Length", "0")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def cookie_header(self, value, max_age):
+        secure = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" else ""
+        return ("Set-Cookie", f"{COOKIE}={value}; Path=/admin/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}")
+
+    def form(self, target, error="", code=200):
+        page = PAGE.format(next=html.escape(target, quote=True), error=f'<p class="err">{html.escape(error)}</p>' if error else "")
+        self.reply(code, [("Content-Type", "text/html; charset=utf-8")], page.encode())
 
     def do_GET(self):
+        url = urlparse(self.path)
+        if url.path == "/_auth":
+            login = session_user(self.headers.get("Cookie"))
+            return self.reply(200, [("X-WEBAUTH-USER", login)]) if login else self.reply(401)
+        if url.path == "/admin/logout":
+            return self.reply(303, [self.cookie_header("", 0), ("Location", "/admin/login")])
+        if url.path == "/admin/login":
+            target = safe_next(parse_qs(url.query).get("next", ["/admin/"])[0])
+            if session_user(self.headers.get("Cookie")):
+                return self.reply(303, [("Location", target)])
+            return self.form(target)
+        self.reply(404)
+
+    def do_POST(self):
+        if urlparse(self.path).path != "/admin/login":
+            return self.reply(404)
         ip = self.headers.get("X-Real-IP", self.client_address[0])
-        challenge = [("WWW-Authenticate", 'Basic realm="Spark admin"')]
         try:
-            kind, _, raw = (self.headers.get("Authorization") or "").partition(" ")
-            login, _, password = base64.b64decode(raw).decode().partition(":") if kind.lower() == "basic" else ("", "", "")
-        except Exception:
-            login = password = ""
+            length = min(int(self.headers.get("Content-Length", "0")), 4096)
+        except ValueError:
+            length = 0
+        data = parse_qs(self.rfile.read(length).decode("utf-8", "replace"))
+        login = data.get("login", [""])[0].strip()
+        password = data.get("password", [""])[0]
+        target = safe_next(data.get("next", ["/admin/"])[0])
         if not login or not password:
-            return self.reply(401, challenge)
+            return self.form(target, "Podaj login i hasło.", 400)
         key = (ip, login)
         now = time.time()
         recent = [t for t in fails.get(key, []) if now - t < WINDOW]
         if len(recent) >= MAX_FAILS:
             log(f"BLOKADA {login} z {ip}: za duzo nieudanych prob")
-            return self.reply(403)
+            return self.form(target, "Zbyt wiele nieudanych prób. Spróbuj za kilka minut.", 403)
         if login not in admins():
             fails[key] = recent + [now]
             log(f"ODMOWA {login} z {ip}: nie jest administratorem")
-            return self.reply(403)
-        token = hashlib.sha256(f"{login}\0{password}".encode()).hexdigest()
-        cached = cache.get(login)
-        if cached and cached[0] == token and now < cached[1]:
-            return self.reply(200, [("X-WEBAUTH-USER", login)])
+            return self.form(target, "To konto nie ma dostępu do panelu.", 403)
         try:
             ok = ldap_ok(login, password)
         except Exception as e:
             log(f"BLAD LDAP: {type(e).__name__}: {e}")
-            return self.reply(503)
+            return self.form(target, "Serwer LDAP jest niedostępny. Spróbuj za chwilę.", 503)
         if not ok:
             fails[key] = recent + [now]
             log(f"BLEDNE HASLO {login} z {ip}")
-            return self.reply(401, challenge)
+            return self.form(target, "Błędny login lub hasło.", 401)
         fails.pop(key, None)
-        cache[login] = (token, now + CACHE_TTL)
         log(f"OK {login} z {ip}")
-        self.reply(200, [("X-WEBAUTH-USER", login)])
+        self.reply(303, [self.cookie_header(make_token(login), SESSION_TTL), ("Location", target)])
 
     def log_message(self, *args):
         pass
