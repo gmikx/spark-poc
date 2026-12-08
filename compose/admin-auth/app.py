@@ -1,15 +1,15 @@
 """Bramka logowania do paneli administracyjnych (nginx auth_request).
 
-Logowanie formularzem (/admin/login): login i hasło z LDAP-a, po sukcesie podpisane ciasteczko sesji (HttpOnly). Basic auth
-celowo nie jest używane, bo przeglądarka nie potrafi się z niego wylogować. Wylogowanie to /admin/logout (kasuje ciasteczko).
+Logowanie formularzem (/admin/login): login i hasło z LDAP-a, po sukcesie losowy identyfikator sesji w ciasteczku (HttpOnly),
+a sama sesja siedzi w pamięci serwera. Basic auth celowo nie jest używane, bo przeglądarka nie potrafi się z niego wylogować.
+Wylogowanie (/admin/logout) usuwa sesję z serwera, więc skopiowany wcześniej identyfikator przestaje działać natychmiast.
 Dostęp mają tylko administratorzy: konta z HUB_ADMINS albo członkowie grupy ADMIN_GROUP na serwerze (plik group hosta,
 czytany przy każdym żądaniu, więc usermod -aG działa bez restartu; usunięcie z grupy działa od razu).
 /_auth (dla nginx auth_request) zwraca X-WEBAUTH-USER (Grafana loguje się z tego nagłówka) albo 401 bez WWW-Authenticate.
 """
-import hashlib
-import hmac
 import html
 import os
+import secrets
 import ssl
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -31,10 +31,11 @@ STATIC_ADMINS = {a.strip() for a in os.environ.get("HUB_ADMINS", "").split(",") 
 MAX_FAILS, WINDOW = 5, 300
 COOKIE = "spark_admin"
 SESSION_TTL = int(os.environ.get("ADMIN_SESSION_TTL", "28800"))
-# bez ustawionego sekretu każdy start tworzy nowy, czyli restart wylogowuje wszystkich (sesje trzymamy tylko w ciasteczku)
-SECRET = (os.environ.get("ADMIN_SESSION_SECRET") or "").encode() or os.urandom(32)
+MAX_SESSIONS = 2000
 
 fails = {}
+# sesje tylko w pamięci: restart admin-auth wylogowuje wszystkich. Klucz to losowy identyfikator z ciasteczka
+sessions = {}
 
 
 def log(msg):
@@ -72,29 +73,40 @@ def ldap_ok(login, password):
         return False
 
 
-def sign(login, expires):
-    return hmac.new(SECRET, f"{login}\0{expires}".encode(), hashlib.sha256).hexdigest()
+def cookie_value(cookie_header):
+    for part in (cookie_header or "").split(";"):
+        name, _, value = part.strip().partition("=")
+        if name == COOKIE:
+            return value
+    return ""
 
 
-def make_token(login):
-    expires = int(time.time()) + SESSION_TTL
-    return f"{login}:{expires}:{sign(login, expires)}"
+def new_session(login):
+    now = time.time()
+    for sid in [k for k, (_, exp) in sessions.items() if exp < now]:
+        del sessions[sid]
+    if len(sessions) >= MAX_SESSIONS:
+        del sessions[min(sessions, key=lambda k: sessions[k][1])]
+    sid = secrets.token_urlsafe(32)
+    sessions[sid] = (login, now + SESSION_TTL)
+    return sid
 
 
 def session_user(cookie_header):
-    """Login z ważnego ciasteczka sesji, a jeśli go nie ma, wygasło, jest sfałszowane lub konto przestało być adminem: None."""
-    for part in (cookie_header or "").split(";"):
-        name, _, value = part.strip().partition("=")
-        if name != COOKIE:
-            continue
-        login, _, rest = value.partition(":")
-        expires, _, signature = rest.partition(":")
-        if not (login and expires.isdigit() and signature):
-            return None
-        if int(expires) < time.time() or not hmac.compare_digest(signature, sign(login, expires)):
-            return None
-        return login if login in admins() else None
-    return None
+    """Login z ważnej sesji serwera. None, gdy sesji nie ma (nigdy nie istniała, wygasła lub wylogowano) albo konto przestało być adminem."""
+    sid = cookie_value(cookie_header)
+    entry = sessions.get(sid)
+    if not entry:
+        return None
+    login, expires = entry
+    if expires < time.time():
+        sessions.pop(sid, None)
+        return None
+    return login if login in admins() else None
+
+
+def end_session(cookie_header):
+    sessions.pop(cookie_value(cookie_header), None)
 
 
 def safe_next(target):
@@ -143,6 +155,7 @@ class Handler(BaseHTTPRequestHandler):
             login = session_user(self.headers.get("Cookie"))
             return self.reply(200, [("X-WEBAUTH-USER", login)]) if login else self.reply(401)
         if url.path == "/admin/logout":
+            end_session(self.headers.get("Cookie"))
             return self.reply(303, [self.cookie_header("", 0), ("Location", "/admin/login")])
         if url.path == "/admin/login":
             target = safe_next(parse_qs(url.query).get("next", ["/admin/"])[0])
@@ -186,7 +199,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.form(target, "Błędny login lub hasło.", 401)
         fails.pop(key, None)
         log(f"OK {login} z {ip}")
-        self.reply(303, [self.cookie_header(make_token(login), SESSION_TTL), ("Location", target)])
+        self.reply(303, [self.cookie_header(new_session(login), SESSION_TTL), ("Location", target)])
 
     def log_message(self, *args):
         pass
