@@ -98,6 +98,12 @@ COPY zshrc /etc/zsh/zshrc
 # uprawnienia nie mogą zależeć od umask maszyny budującej (przy 007 student nie odczytałby tych plików)
 RUN chmod 0644 /etc/zsh/zshrc
 
+# cqlsh (jak psql dla Postgresa): oryginał jako cqlsh-real, a `cqlsh` to nakładka biorąca dane z ~/.config/spark/connection.json
+RUN --mount=type=cache,target=/root/.cache/pip pip3 install cqlsh==6.2.2 \
+ && mv /usr/local/bin/cqlsh /usr/local/bin/cqlsh-real
+COPY cqlsh-wrapper /usr/local/bin/cqlsh
+RUN chmod 0755 /usr/local/bin/cqlsh /usr/local/bin/cqlsh-real
+
 # przykładowe notebooki: cp /opt/spark-examples/*.ipynb ~
 COPY examples /opt/spark-examples
 RUN chmod -R a+rX /opt/spark-examples

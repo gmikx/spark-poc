@@ -1,0 +1,18 @@
+#!/bin/bash
+# cqlsh z danymi z ~/.config/spark/connection.json (host, użytkownik, hasło i własny keyspace): wpisz po prostu `cqlsh`.
+# Dodatkowe argumenty trafiają do cqlsh, np. cqlsh -e "SELECT * FROM tabela" albo cqlsh -f skrypt.cql.
+# Hasło trafia do cqlsh przez tymczasowy plik (700/600), nie przez argumenty, bo na bramce SSH procesy innych widać w ps.
+CONN="${SPARK_CONNECTION_FILE:-$HOME/.config/spark/connection.json}"
+[ -r "$CONN" ] || { echo "cqlsh: brak $CONN (powstaje przy logowaniu przez JupyterHub lub SSH)" >&2; exit 1; }
+DIR=$(mktemp -d) || exit 1
+trap 'rm -rf "$DIR"' EXIT
+python3 - "$CONN" "$DIR" > "$DIR/target" <<'PY' || { echo "cqlsh: nie mogę odczytać danych Cassandry z $CONN" >&2; exit 1; }
+import json, os, sys
+c = json.load(open(sys.argv[1]))["cassandra"]
+fd = os.open(sys.argv[2] + "/creds", os.O_WRONLY | os.O_CREAT, 0o600)
+with os.fdopen(fd, "w") as f:
+    f.write(f"[PlainTextAuthProvider]\nusername = {c['user']}\npassword = {c['password']}\n")
+print(c["hosts"][0], c["port"], c["keyspace"])
+PY
+read -r HOST PORT KS < "$DIR/target"
+cqlsh-real --credentials "$DIR/creds" -k "$KS" "$@" "$HOST" "$PORT"
