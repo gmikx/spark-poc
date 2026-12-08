@@ -182,6 +182,14 @@ Neo4j Community ma jedną bazę i nie ma ról, więc osobnych przestrzeni dla st
 
 Limit jednej aplikacji studenta wynika z `singleuser/spark-defaults.conf` (`spark.cores.max`, `spark.dynamicAllocation.maxExecutors`, `spark.executor.memory`), a nie z rozmiaru maszyny: większy klaster obsługuje więcej studentów naraz, a nie daje jednej aplikacji więcej mocy. Kontener sesji ma limity `USER_MEM_LIMIT` i `USER_CPU_LIMIT` (domyślnie 4G i 2 rdzenie).
 
+### Neo4j Browser (`/neo4j/`)
+
+Interfejs WWW Neo4j jest dostępny pod `https://<PUBLIC_HOST>/neo4j/`, przez ten sam nginx co hub, bez nowego portu i certyfikatu (`proxy/nginx.conf.template`):
+- strona Browsera idzie przez `/neo4j/` -> `neo4j:7474/browser/` (zasoby mają ścieżki względne). Wejście bez parametrów przekierowuje na `?connectURL=bolt+s://<host>:<port>`, więc formularz ma gotowy adres (za tunelem zostaje jego port, inaczej 443);
+- Browser łączy się z bazą przez Bolt/WebSocket na ścieżce `/` tego samego hosta. Nginx odróżnia ten ruch od hubowego po nagłówku `Upgrade: websocket` na `/` (`map $root_upstream`) i kieruje go do `neo4j:7687`. Hub nie przyjmuje WebSocketów na `/`, więc nic się nie koliduje;
+- Neo4j 5.26 wysyła nagłówek CSP, który blokuje jego własne skrypty inline (pusta strona), dlatego dla `/neo4j/` nginx podmienia go na łagodniejszy (skrypty inline dozwolone, bez domen telemetrii, ramki nadal zabronione);
+- logowanie: konto `neo4j` i hasło ze `~/.config/spark/connection.json`. Brak bramki LDAP przed stroną i WebSocketem (przeglądarka nie obsłuży Basic auth na WebSockecie), więc dostępem rządzi wyłącznie hasło Neo4j, a baza i tak jest wspólna (patrz sekcja o Neo4j). Przy pierwszym połączeniu Neo4j pokazuje własne okno promocyjne Aura, które trzeba zamknąć.
+
 ### Środowisko studenta: nazwa hosta i powłoka
 
 - Prompt pokazuje `login@spark0` zarówno w terminalu Jupytera, jak i na bramce SSH. Nazwę ustawia `STUDENT_HOSTNAME` (domyślnie `spark0`): `hostname` bramki w `compose.ssh.yaml` i `extra_create_kwargs` spawnera w `hub/jupyterhub_config.py`.
