@@ -84,8 +84,10 @@ c.DockerSpawner.name_template = "spark-user-{username}"
 c.DockerSpawner.cmd = [
     "bash", "-c",
     "export SPARK_LOCAL_HOSTNAME=$(hostname -i | awk '{print $1}'); "
-    # przykłady trafiają do ~/przyklady tylko wtedy, gdy ich tam jeszcze nie ma (zmiany studenta zostają)
-    "mkdir -p \"$HOME/przyklady\" && cp -n /opt/spark-examples/* \"$HOME/przyklady/\" 2>/dev/null; "
+    # ~/przyklady zarządzamy my: pliki z obrazu wracają tam przy każdym starcie sesji (zmiany studenta nie są zachowywane);
+    # kopiujemy tylko różniące się, żeby nie ruszać daty niezmienionych. Błędy kopiowania zostają widoczne w logu kontenera
+    "mkdir -p \"$HOME/przyklady\"; for f in /opt/spark-examples/*; do "
+    "cmp -s \"$f\" \"$HOME/przyklady/${f##*/}\" || cp -f \"$f\" \"$HOME/przyklady/\"; done; "
     # pusty ~/.zshrc wyłącza kreator zsh-newuser-install (i jest miejscem na własne ustawienia)
     "[ -e \"$HOME/.zshrc\" ] || echo '# własne ustawienia zsh (wspólna konfiguracja: /etc/zsh/zshrc)' > \"$HOME/.zshrc\"; "
     "exec jupyterhub-singleuser \"$@\"", "--",

@@ -324,7 +324,7 @@ Wspólny system plików dla sterowników i executorów Sparka (NameNode + DataNo
 
 ### Szybkość i przykład użycia
 - Polecenie `hdfs dfs` uruchamia za każdym razem JVM klienta Hadoopa. Wrapper używa zawężonego classpath (shaded klient) i szybkich flag JVM, co skraca jedno polecenie z ok. 5 s do ok. 2 s. W Pythonie szybciej jest użyć `sparkhdfs.client()` (WebHDFS, bez JVM, odpowiedź w ułamku sekundy). Sam transfer jest szybki (100 MB w ok. 2 s).
-- Przykładowy notebook: `/opt/spark-examples/Spark_HDFS_Cassandra_Neo4j.ipynb` w obrazie. Przy starcie sesji i przy logowaniu SSH trafia do `~/przyklady/` (kopiowanie nie nadpisuje plików, które student już ma). Pokazuje start sesji, zapis i odczyt w HDFS, wgranie i pobranie pliku, Cassandrę i Neo4j.
+- Przykładowy notebook: `/opt/spark-examples/Spark_HDFS_Cassandra_Neo4j.ipynb` w obrazie. Przy starcie sesji i przy logowaniu SSH trafia do `~/przyklady/`. Ten katalog **zarządzamy my, nie studenci**: pliki z obrazu wracają tam przy każdym starcie sesji i logowaniu, a zmiany studenta w nich nie są zachowywane (kopiujemy tylko pliki, które się różnią, więc daty niezmienionych zostają; cudzych plików nie usuwamy). Dzięki temu zmiana przykładu w repozytorium dociera do wszystkich po wdrożeniu, bez ręcznego sprzątania. Notebook ma na górze ostrzeżenie o tym, z instrukcją skopiowania go do własnego katalogu. Pokazuje start sesji, zapis i odczyt w HDFS, wgranie i pobranie pliku, Cassandrę i Neo4j.
 
 ## Monitoring i panele administracyjne (compose.monitoring.yaml)
 

@@ -175,7 +175,10 @@ def write_connection_file(home, uid, gid, login):
 
 
 def ensure_examples(home, uid, gid, src="/opt/spark-examples"):
-    """Kopiuje przykładowe notebooki do ~/przyklady; istniejących plików nie nadpisuje."""
+    """Przywraca przykładowe notebooki w ~/przyklady do wersji z obrazu. Katalog zarządzamy my, więc zmiany studenta w tych
+    plikach nie są zachowywane; kopiujemy tylko pliki, które się różnią (nie ruszamy daty niezmienionych). Cudzych plików nie usuwamy."""
+    import filecmp
+
     if not os.path.isdir(src):
         return None
     dst = os.path.join(home, "przyklady")
@@ -185,11 +188,14 @@ def ensure_examples(home, uid, gid, src="/opt/spark-examples"):
     except OSError:
         pass
     for name in os.listdir(src):
-        target = os.path.join(dst, name)
-        if not os.path.exists(target):
-            shutil.copy(os.path.join(src, name), target)
-            try:
-                os.chown(target, uid, gid)
-            except OSError:
-                pass
+        source, target = os.path.join(src, name), os.path.join(dst, name)
+        if os.path.exists(target) and filecmp.cmp(source, target, shallow=False):
+            continue
+        if os.path.lexists(target):
+            os.remove(target)
+        shutil.copy(source, target)
+        try:
+            os.chown(target, uid, gid)
+        except OSError:
+            pass
     return dst
