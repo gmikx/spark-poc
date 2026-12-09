@@ -161,10 +161,8 @@ W sesji są Python z PySparkiem, Java i sterowniki Cassandry i Neo4j, więc wła
 ```python
 import json, os
 cfg = json.load(open(os.path.expanduser("~/.config/spark/connection.json")))
-from cassandra.auth import PlainTextAuthProvider
-from cassandra.cluster import Cluster
-c = cfg["cassandra"]
-session = Cluster(c["hosts"], port=c["port"], auth_provider=PlainTextAuthProvider(c["user"], c["password"])).connect(c["keyspace"])
+import sparkdb                              # pomocnik z obrazu: protokół i polityka równoważenia ustawione, bez ostrzeżeń sterownika
+session = sparkdb.cassandra_session()       # sesja w Twoim keyspace
 from neo4j import GraphDatabase
 n = cfg["neo4j"]
 driver = GraphDatabase.driver(n["uri"], auth=(n["user"], n["password"]))

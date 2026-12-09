@@ -37,11 +37,15 @@ def cassandra_credentials(login):
 def ensure_cassandra_account(login):
     """Rola i keyspace o nazwie u<login>, z uprawnieniami tylko do własnego keyspace'u (idempotentnie)."""
     from cassandra.auth import PlainTextAuthProvider
-    from cassandra.cluster import Cluster
+    from cassandra.cluster import EXEC_PROFILE_DEFAULT, Cluster, ExecutionProfile
+    from cassandra.policies import RoundRobinPolicy
 
     role, password = cassandra_credentials(login)
+    # protokół i politykę równoważenia podajemy wprost, bo inaczej sterownik loguje ostrzeżenia przy każdym połączeniu
     cluster = Cluster(
         [os.environ["CASSANDRA_HOST"]],
+        protocol_version=5,
+        execution_profiles={EXEC_PROFILE_DEFAULT: ExecutionProfile(load_balancing_policy=RoundRobinPolicy())},
         auth_provider=PlainTextAuthProvider(
             os.environ["CASSANDRA_ADMIN_USER"], os.environ["CASSANDRA_ADMIN_PASSWORD"]
         ),
