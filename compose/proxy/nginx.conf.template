@@ -67,7 +67,7 @@ server {
         proxy_buffering off;
     }
 
-    # Neo4j Browser (interfejs WWW bazy). Logowanie kontem neo4j i hasłem z ~/.config/spark/connection.json;
+    # Neo4j Browser (interfejs WWW bazy). Logowanie własnym kontem studenta z ~/.config/spark/connection.json;
     # zapytania idą przez Bolt/WebSocket na "/" (patrz map $root_upstream)
     location = /neo4j { return 302 /neo4j/; }
     location ^~ /neo4j/ {

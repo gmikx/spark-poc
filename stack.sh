@@ -10,6 +10,7 @@
 #   ./stack.sh logs [usługa]   logi (na żywo)
 #   ./stack.sh down        usuń kontenery i sieć (wolumeny z danymi zostają)
 #   ./stack.sh cassandra-rename   zmień nazwę klastra Cassandry na działającej bazie (dane zostają, krótka przerwa bazy)
+#   ./stack.sh neo4j-rotate-password   nowe losowe hasło administratora Neo4j (konta studentów zostają; hub i bramka SSH są odtwarzane, więc sesje się kończą)
 #
 # Zestaw plików compose można zmienić w .env: STACK_FILES="compose.yaml compose.ldap.yaml compose.ldap-demo.yaml compose.ssh.yaml"
 # (dodaj compose.cluster.yaml, żeby przyjmować dodatkowe node'y, compose.nfs.yaml dla symulowanego NFS; usuń compose.ssh.yaml, żeby pominąć bramkę SSH, usuń compose.ldap-demo.yaml przy prawdziwym LDAP-ie: LDAP_URI w .env).
@@ -52,6 +53,23 @@ cassandra_sync_name() {
   docker exec "$cid" nodetool flush system
 }
 
+# Hasło administratora Neo4j zna tylko hub i bramka SSH (studenci mają własne konta), ale jeśli kiedyś trafiło do studentów
+# (np. wspólne konto sprzed wdrożenia kont własnych), trzeba je zmienić. Hasła nie ma w argumentach (ps), tylko w stdin i środowisku.
+neo4j_rotate_password() {
+  local old new cid
+  old=$(sed -n 's/^NEO4J_PASSWORD=//p' .env | tail -1 | tr -d '"'); old=${old:-pocpassword}
+  cid=$("${DC[@]}" ps -q neo4j 2>/dev/null | head -1)
+  [ -n "$cid" ] || { echo "Neo4j nie działa."; return 1; }
+  new=$(openssl rand -hex 16)
+  printf "ALTER CURRENT USER SET PASSWORD FROM '%s' TO '%s';\n" "$old" "$new" \
+    | NEO4J_USERNAME=neo4j NEO4J_PASSWORD="$old" docker exec -i -e NEO4J_USERNAME -e NEO4J_PASSWORD "$cid" cypher-shell -d system >/dev/null \
+    || { echo "Nie udało się zmienić hasła w Neo4j (zostaje stare)."; return 1; }
+  # od tej chwili stare hasło nie działa, więc .env zapisujemy od razu (cat > zachowuje prawa pliku)
+  { grep -v '^NEO4J_PASSWORD=' .env; echo "NEO4J_PASSWORD=$new"; } > .env.tmp && cat .env.tmp > .env && rm -f .env.tmp
+  echo "Hasło administratora Neo4j zmienione, odtwarzam hub i bramkę SSH (sesje studentów kończą się)."
+  "${DC[@]}" up -d --no-deps --wait --wait-timeout 300 jupyterhub ssh-gateway
+}
+
 bring_up() {
   # Wolumen NFS montuje demon Dockera przy tworzeniu kontenera, więc serwer NFS musi działać wcześniej.
   [ "$HAS_NFS" = 1 ] && "${DC[@]}" up -d nfs "$@" && sleep 5
@@ -70,6 +88,8 @@ case "$CMD" in
            cassandra_sync_name
            "${DC[@]}" up -d --no-deps --wait --wait-timeout 600 cassandra
            docker exec "$("${DC[@]}" ps -q cassandra | head -1)" nodetool describecluster | sed -n 's/^[[:space:]]*Name: */Nazwa klastra Cassandry: /p' ;;
+  neo4j-rotate-password)
+           neo4j_rotate_password ;;
   start)   bring_up ;;
   stop)    remove_sessions; "${DC[@]}" stop ;;
   restart) remove_sessions; "${DC[@]}" stop; bring_up ;;

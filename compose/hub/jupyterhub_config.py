@@ -170,6 +170,11 @@ def account_hook(spawner):
         prov.ensure_hdfs_home(spawner.user.name)
     except Exception as e:  # brak HDFS nie blokuje logowania, tylko praca z plikami na klastrze
         spawner.log.warning("HDFS: nie udalo sie przygotowac katalogu uzytkownika %s: %s", spawner.user.name, e)
+    try:
+        prov.ensure_neo4j_account(spawner.user.name)
+    except Exception as e:  # brak Neo4j nie blokuje logowania, tylko zapytania do grafu
+        spawner.log.warning("Neo4j: nie udalo sie przygotowac konta uzytkownika %s: %s", spawner.user.name, e)
+    neo4j_user, neo4j_password = prov.neo4j_credentials(spawner.user.name)
     uid, gid = (int(x) for x in spawner.extra_create_kwargs["user"].split(":"))
     prov.write_connection_file(spawner.environment["HOME"], uid, gid, spawner.user.name)
 
@@ -178,8 +183,8 @@ def account_hook(spawner):
         "CASSANDRA_USER": role,
         "CASSANDRA_PASSWORD": password,
         "CASSANDRA_KEYSPACE": role,
-        "NEO4J_USER": "neo4j",
-        "NEO4J_PASSWORD": os.environ["NEO4J_PASSWORD"],
+        "NEO4J_USER": neo4j_user,
+        "NEO4J_PASSWORD": neo4j_password,
         "NEO4J_GRAPH_PREFIX": role + "_",
         "HADOOP_USER_NAME": spawner.user.name,
     }

@@ -34,6 +34,44 @@ def cassandra_credentials(login):
     return role, hmac.new(secret, role.encode(), hashlib.sha256).hexdigest()[:32]
 
 
+def neo4j_credentials(login):
+    """Własne konto Neo4j studenta: ta sama nazwa co rola Cassandry, hasło wyliczane z sekretu (nie z hasła administratora)."""
+    role = role_name(login)
+    secret = os.environ["CASSANDRA_PASSWORD_SECRET"].encode()
+    return role, hmac.new(secret, ("neo4j:" + role).encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def ensure_neo4j_account(login):
+    """Konto Neo4j u<login> z wyliczonym hasłem; przywraca hasło, jeśli ktoś je zmienił (idempotentnie).
+
+    Neo4j Community nie ma ról ani uprawnień: każde konto ma pełne prawa (także do zmiany haseł innych), więc to nie jest izolacja.
+    Chroni przed przypadkowym zepsuciem wspólnego konta: zmiana hasła własnego konta psuje je tylko jego właścicielowi
+    i naprawia się przy następnym logowaniu. Hasło administratora (`neo4j`) zna tylko hub i bramka, studenci go nie dostają.
+    """
+    from neo4j import GraphDatabase
+    from neo4j.exceptions import AuthError, ClientError
+
+    role, password = neo4j_credentials(login)
+    uri = os.environ.get("NEO4J_URI", "bolt://neo4j:7687")
+    try:
+        with GraphDatabase.driver(uri, auth=(role, password)) as driver:
+            if driver.verify_authentication():  # przy złym haśle zwraca False (nie rzuca wyjątku)
+                return role, password
+    except AuthError:
+        pass
+    with GraphDatabase.driver(uri, auth=("neo4j", os.environ["NEO4J_PASSWORD"])) as admin:
+        admin.execute_query(
+            f"CREATE USER `{role}` IF NOT EXISTS SET PASSWORD $p CHANGE NOT REQUIRED", p=password, database_="system"
+        )
+        try:
+            admin.execute_query(f"ALTER USER `{role}` SET PASSWORD $p CHANGE NOT REQUIRED", p=password, database_="system")
+        except ClientError as e:
+            # świeżo utworzone konto ma już to hasło, a Neo4j odrzuca ustawienie takiego samego
+            if "same" not in str(e).lower():
+                raise
+    return role, password
+
+
 def ensure_cassandra_account(login):
     """Rola i keyspace o nazwie u<login>, z uprawnieniami tylko do własnego keyspace'u (idempotentnie)."""
     from cassandra.auth import PlainTextAuthProvider
@@ -102,14 +140,14 @@ def connection_info(login):
         },
         "neo4j": {
             "uri": os.environ.get("NEO4J_URI", "bolt://neo4j:7687"),
-            "user": "neo4j",
-            "password": os.environ["NEO4J_PASSWORD"],
+            "user": neo4j_credentials(login)[0],
+            "password": neo4j_credentials(login)[1],
             "graph_prefix": role + "_",
         },
         "hdfs": {"namenode": "hdfs://namenode:8020", "webhdfs": "http://namenode:9870", "home": "/user/" + login}
         if os.environ.get("HDFS_WEBHDFS") else None,
-        "note": "Dane dla skryptów uruchamianych w kontenerach i na bramce SSH. Neo4j jest wspólny: "
-        "nazwy grafów projekcji GDS zaczynaj od graph_prefix.",
+        "note": "Dane dla skryptów uruchamianych w kontenerach i na bramce SSH. Neo4j ma Twoje własne konto, ale baza jest wspólna "
+        "(Community nie ma ról): nazwy grafów projekcji GDS i etykiety zaczynaj od graph_prefix.",
     }
 
 

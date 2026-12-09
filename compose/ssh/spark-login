@@ -26,7 +26,14 @@ try:
     entry = pwd.getpwnam(user)
     prov.ensure_examples(entry.pw_dir, entry.pw_uid, entry.pw_gid)  # przed krokami sieciowymi, żeby awaria bazy nie blokowała
     prov.ensure_cassandra_account(user)
-    prov.ensure_hdfs_home(user)
+    try:
+        prov.ensure_neo4j_account(user)
+    except Exception:  # brak Neo4j nie blokuje reszty (connection.json musi powstać)
+        log(f"BLAD neo4j {user}: {traceback.format_exc(limit=1).strip().splitlines()[-1]}")
+    try:
+        prov.ensure_hdfs_home(user)
+    except Exception:  # brak HDFS nie może blokować reszty (connection.json musi powstać), tak jak w hubie
+        log(f"BLAD hdfs {user}: {traceback.format_exc(limit=1).strip().splitlines()[-1]}")
     path = prov.write_connection_file(entry.pw_dir, entry.pw_uid, entry.pw_gid, user)
     log(f"ok {user} {path}")
 except Exception:
