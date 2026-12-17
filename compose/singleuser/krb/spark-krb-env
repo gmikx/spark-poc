@@ -1,0 +1,11 @@
+# Wczytywany (source) przez sesję i logowanie SSH. Przy nakładce Kerberos (plik /etc/krb5/spark-krb.conf z wolumenu krb-conf) składa
+# własną konfigurację Sparka: spark-defaults.conf z obrazu + ustawienia Kerberosa (plugin tokenów dla executorów). Bez nakładki nic nie robi.
+if [ -r /etc/krb5/spark-krb.conf ]; then
+  _d="${XDG_CACHE_HOME:-$HOME/.cache}/spark-conf"
+  if mkdir -p "$_d" 2>/dev/null && cp -f /opt/spark/conf/* "$_d/" 2>/dev/null \
+     && { cat /opt/spark/conf/spark-defaults.conf; echo; cat /etc/krb5/spark-krb.conf; } > "$_d/spark-defaults.conf.$$" 2>/dev/null \
+     && mv -f "$_d/spark-defaults.conf.$$" "$_d/spark-defaults.conf"; then
+    export SPARK_CONF_DIR="$_d"
+  fi
+  unset _d
+fi

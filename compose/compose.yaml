@@ -19,7 +19,8 @@ services:
     environment:
       <<: *spark-env
       SPARK_MASTER_HOST: spark-master
-      SPARK_MASTER_OPTS: "-Dspark.deploy.defaultCores=${SPARK_DEFAULT_CORES:-1}"
+      # worker.timeout 300 s: po chwilowym zamrożeniu hosta master (domyślnie 60 s) wypisywał wszystkie workery, a te same się nie rejestrowały ponownie
+      SPARK_MASTER_OPTS: "-Dspark.deploy.defaultCores=${SPARK_DEFAULT_CORES:-1} -Dspark.worker.timeout=300"
     ports:
       - "${BIND_ADDR:-0.0.0.0}:8080:8080"
     volumes:

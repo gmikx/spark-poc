@@ -1,4 +1,6 @@
 <?xml version="1.0"?>
-<configuration>
+<configuration xmlns:xi="http://www.w3.org/2001/XInclude">
   <property><name>fs.defaultFS</name><value>hdfs://namenode:8020</value></property>
+  <!-- Kerberos (compose.kerberos.yaml): ustawienia klienta dostarcza wolumen krb-conf; bez niego plik jest pomijany -->
+  <xi:include href="file:///etc/krb5/hadoop-core.xml"><xi:fallback/></xi:include>
 </configuration>

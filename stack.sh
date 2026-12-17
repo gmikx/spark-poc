@@ -13,7 +13,7 @@
 #   ./stack.sh neo4j-rotate-password   nowe losowe hasło administratora Neo4j (konta studentów zostają; hub i bramka SSH są odtwarzane, więc sesje się kończą)
 #
 # Zestaw plików compose można zmienić w .env: STACK_FILES="compose.yaml compose.ldap.yaml compose.ldap-demo.yaml compose.ssh.yaml"
-# (dodaj compose.cluster.yaml, żeby przyjmować dodatkowe node'y, compose.nfs.yaml dla symulowanego NFS; usuń compose.ssh.yaml, żeby pominąć bramkę SSH, usuń compose.ldap-demo.yaml przy prawdziwym LDAP-ie: LDAP_URI w .env).
+# (dodaj compose.cluster.yaml, żeby przyjmować dodatkowe node'y, compose.nfs.yaml dla symulowanego NFS; usuń compose.ssh.yaml, żeby pominąć bramkę SSH, usuń compose.ldap-demo.yaml przy prawdziwym LDAP-ie: LDAP_URI w .env; compose.kerberos.yaml włącza Kerberos dla HDFS, a compose.kerberos-ui.yaml interfejs NameNode dla administratorów przy Kerberosie, patrz README).
 set -euo pipefail
 cd "$(dirname "$0")/compose"
 umask 002

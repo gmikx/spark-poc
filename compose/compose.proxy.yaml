@@ -9,6 +9,8 @@ services:
       options: {max-size: "10m", max-file: "3"}
     environment:
       PUBLIC_HOST: ${PUBLIC_HOST:-spark.example.org}
+      # dokąd kieruje /admin/hdfs/ (compose.kerberos-ui.yaml podmienia na ui-proxy)
+      PUBLIC_HDFS_UI_UPSTREAM: http://namenode:9870
       NGINX_ENVSUBST_FILTER: ^PUBLIC_
     ports:
       - "${WEB_BIND_ADDR:-127.0.0.1}:80:80"

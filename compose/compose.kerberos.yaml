@@ -1,0 +1,239 @@
+# Kerberos dla HDFS (nakładka na compose.hdfs.yaml): własny KDC w stosie, uwierzytelnianie klientów, NameNode i DataNode'ów.
+# Włączenie: dopisz compose.kerberos.yaml do STACK_FILES w .env (po compose.hdfs.yaml, compose.ssh.yaml i compose.ldap.yaml). Opis: README.md, sekcja "Kerberos dla HDFS".
+# Realm i hasła pochodzą z .env (KRB_REALM, KRB_MASTER_PASSWORD, KRB_TLS_PASSWORD). Bez tej nakładki stos działa jak dotąd.
+x-krb-hdfs: &krb-hdfs
+  HADOOP_OPTS: -Djava.security.krb5.conf=/etc/krb5/krb5.conf
+  KRB5_CONFIG: /etc/krb5/krb5.conf   # kinit i narzędzia administracyjne w kontenerze
+  CORE-SITE.XML_hadoop.security.authentication: kerberos
+  CORE-SITE.XML_hadoop.rpc.protection: ${HDFS_RPC_PROTECTION:-authentication}
+  # principal login@REALM -> login; usługi i konta administracyjne -> superużytkownik (HDFS_ADMIN_USER) lub nazwy, które nie są loginami
+  CORE-SITE.XML_hadoop.security.auth_to_local: >-
+    RULE:[2:$$1@$$0](nn@${KRB_REALM:-SPARK.EXAMPLE.ORG})s/.*/${HDFS_ADMIN_USER:-hdfsadmin}/
+    RULE:[2:$$1@$$0](hdfsadm@${KRB_REALM:-SPARK.EXAMPLE.ORG})s/.*/${HDFS_ADMIN_USER:-hdfsadmin}/
+    RULE:[2:$$1@$$0](dn@${KRB_REALM:-SPARK.EXAMPLE.ORG})s/.*/_dn/
+    RULE:[2:$$1@$$0](httpfs@${KRB_REALM:-SPARK.EXAMPLE.ORG})s/.*/_httpfs/
+    RULE:[2:$$1@$$0](HTTP@${KRB_REALM:-SPARK.EXAMPLE.ORG})s/.*/_http/
+    RULE:[2:$$1@$$0](hdfsui@${KRB_REALM:-SPARK.EXAMPLE.ORG})s/.*/_hdfsui/
+    DEFAULT
+  # Uwierzytelnianie HTTP NameNode'a/DataNode'ów: filtr WebHDFS bierze typ z hadoop.http.authentication.*, a domyślny "simple" przyjmuje user.name
+  # (podszywanie się pod dowolnego użytkownika). "kerberos" wymusza SPNEGO na całym porcie WWW, także dla /jmx i /dfshealth.html
+  # (WebHDFS w tej wersji Hadoopa nie daje się wyłączyć ani rozdzielić od interfejsu WWW). Dla studentów udostępniamy HttpFS (usługa httpfs).
+  CORE-SITE.XML_hadoop.http.authentication.type: kerberos
+  CORE-SITE.XML_hadoop.http.authentication.kerberos.principal: HTTP/_HOST@${KRB_REALM:-SPARK.EXAMPLE.ORG}
+  CORE-SITE.XML_hadoop.http.authentication.kerberos.keytab: /etc/secrets/hdfs.keytab
+  CORE-SITE.XML_hadoop.proxyuser._httpfs.hosts: 10.77.0.0/24
+  CORE-SITE.XML_hadoop.proxyuser._httpfs.users: "*"
+  HDFS-SITE.XML_dfs.block.access.token.enable: "true"
+  # tokeny delegacyjne (executory Sparka): wygasają po renew-interval, jeśli nikt ich nie odnowi, i najpóźniej po max-lifetime.
+  # Plugin KrbTokenPlugin pobiera nowe tokeny co spark.krb.tokens.refreshInterval, więc długie sesje nie zależą od tych limitów (ms)
+  HDFS-SITE.XML_dfs.namenode.delegation.token.renew-interval: ${HDFS_DT_RENEW_INTERVAL:-86400000}
+  HDFS-SITE.XML_dfs.namenode.delegation.token.max-lifetime: ${HDFS_DT_MAX_LIFETIME:-604800000}
+  HDFS-SITE.XML_dfs.data.transfer.protection: ${HDFS_DATA_PROTECTION:-authentication}
+  HDFS-SITE.XML_dfs.namenode.kerberos.principal: nn/namenode@${KRB_REALM:-SPARK.EXAMPLE.ORG}
+  HDFS-SITE.XML_dfs.namenode.keytab.file: /etc/secrets/hdfs.keytab
+  HDFS-SITE.XML_dfs.namenode.kerberos.internal.spnego.principal: HTTP/namenode@${KRB_REALM:-SPARK.EXAMPLE.ORG}
+  HDFS-SITE.XML_dfs.web.authentication.kerberos.principal: HTTP/_HOST@${KRB_REALM:-SPARK.EXAMPLE.ORG}
+  HDFS-SITE.XML_dfs.web.authentication.kerberos.keytab: /etc/secrets/hdfs.keytab
+  HDFS-SITE.XML_dfs.datanode.kerberos.principal: dn/_HOST@${KRB_REALM:-SPARK.EXAMPLE.ORG}
+  HDFS-SITE.XML_dfs.datanode.keytab.file: /etc/secrets/hdfs.keytab
+  SSL-SERVER.XML_ssl.server.keystore.type: pkcs12
+  SSL-SERVER.XML_ssl.server.keystore.location: /etc/secrets/keystore.p12
+  SSL-SERVER.XML_ssl.server.keystore.password: ${KRB_TLS_PASSWORD:-demo-tls-change-me}
+  SSL-SERVER.XML_ssl.server.keystore.keypassword: ${KRB_TLS_PASSWORD:-demo-tls-change-me}
+
+x-krb-service: &krb-service
+  build: ./kerberos
+  image: spark/kerberos:latest
+  restart: always
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+  environment: &krb-env
+    KRB_REALM: ${KRB_REALM:-SPARK.EXAMPLE.ORG}
+    KRB_MASTER_PASSWORD: ${KRB_MASTER_PASSWORD:-demo-master-change-me}
+    KRB_TLS_PASSWORD: ${KRB_TLS_PASSWORD:-demo-tls-change-me}
+    KRB_TICKET_LIFETIME: ${KRB_TICKET_LIFETIME:-24h}
+    KRB_RENEW_LIFETIME: ${KRB_RENEW_LIFETIME:-7d}
+    KRB_TOKEN_REFRESH: ${KRB_TOKEN_REFRESH:-6h}
+    KRB_TOKEN_POLL: ${KRB_TOKEN_POLL:-10m}
+    HDFS_RPC_PROTECTION: ${HDFS_RPC_PROTECTION:-authentication}
+    HDFS_DATA_PROTECTION: ${HDFS_DATA_PROTECTION:-authentication}
+
+services:
+  # KDC: port 88 w sieci spark_net (studenci muszą mieć dostęp do uzyskania biletu)
+  kdc:
+    <<: *krb-service
+    command: ["kdc"]
+    hostname: kdc
+    volumes:
+      - kdc-data:/var/lib/krb5kdc
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/88'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  # kadmin: port 749 tylko w sieci spark_krbadmin (hub i bramka SSH); zakłada principale usługowe i zapisuje keytaby do wolumenów usług
+  kadmin:
+    <<: *krb-service
+    command: ["kadmin"]
+    hostname: kadmin
+    depends_on: [kdc]
+    networks: [krbadmin]
+    volumes:
+      - kdc-data:/var/lib/krb5kdc
+      - krb-conf:/krb5-conf
+      - krb-sec-namenode:/secrets/namenode
+      - krb-sec-datanode:/secrets/datanode
+      - krb-sec-datanode2:/secrets/datanode2
+      - krb-sec-httpfs:/secrets/httpfs
+      - krb-sec-uiproxy:/secrets/uiproxy
+      - krb-sec-hub:/secrets/hub
+      - krb-sec-ssh:/secrets/ssh
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/749'"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+
+  namenode:
+    depends_on:
+      kadmin:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/namenode/8020'"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+    environment:
+      <<: *krb-hdfs
+      HDFS-SITE.XML_dfs.http.policy: HTTP_AND_HTTPS
+    volumes:
+      - krb-conf:/etc/krb5:ro
+      - krb-sec-namenode:/etc/secrets:ro
+
+  datanode:
+    depends_on:
+      kadmin:
+        condition: service_healthy
+    environment:
+      <<: *krb-hdfs
+      HDFS-SITE.XML_dfs.http.policy: HTTPS_ONLY
+    volumes:
+      - krb-conf:/etc/krb5:ro
+      - krb-sec-datanode:/etc/secrets:ro
+
+  datanode2:
+    depends_on:
+      kadmin:
+        condition: service_healthy
+    environment:
+      <<: *krb-hdfs
+      HDFS-SITE.XML_dfs.http.policy: HTTPS_ONLY
+    volumes:
+      - krb-conf:/etc/krb5:ro
+      - krb-sec-datanode2:/etc/secrets:ro
+
+  # HttpFS: bramka WebHDFS (port 14000) dla studentów; uwierzytelnia SPNEGO i wykonuje operacje w imieniu uwierzytelnionego użytkownika (proxyuser)
+  httpfs:
+    image: spark/hdfs:latest
+    restart: always
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    user: "0:0"
+    hostname: httpfs
+    depends_on:
+      namenode:
+        condition: service_healthy
+    command: ["hdfs", "httpfs"]
+    environment:
+      HADOOP_OPTS: -Djava.security.krb5.conf=/etc/krb5/krb5.conf
+      CORE-SITE.XML_fs.defaultFS: hdfs://namenode:8020
+      CORE-SITE.XML_hadoop.security.authentication: kerberos
+      CORE-SITE.XML_hadoop.rpc.protection: ${HDFS_RPC_PROTECTION:-authentication}
+      CORE-SITE.XML_hadoop.security.auth_to_local: >-
+        RULE:[2:$$1@$$0](httpfs@${KRB_REALM:-SPARK.EXAMPLE.ORG})s/.*/_httpfs/
+        RULE:[2:$$1@$$0](hdfsadm@${KRB_REALM:-SPARK.EXAMPLE.ORG})s/.*/${HDFS_ADMIN_USER:-hdfsadmin}/
+        DEFAULT
+      HDFS-SITE.XML_dfs.namenode.kerberos.principal: nn/namenode@${KRB_REALM:-SPARK.EXAMPLE.ORG}
+      HDFS-SITE.XML_dfs.data.transfer.protection: ${HDFS_DATA_PROTECTION:-authentication}
+      HDFS-SITE.XML_dfs.client.use.datanode.hostname: "false"
+      HTTPFS-SITE.XML_httpfs.authentication.type: kerberos
+      HTTPFS-SITE.XML_httpfs.authentication.kerberos.principal: HTTP/httpfs@${KRB_REALM:-SPARK.EXAMPLE.ORG}
+      HTTPFS-SITE.XML_httpfs.authentication.kerberos.keytab: /etc/secrets/hdfs.keytab
+      HTTPFS-SITE.XML_httpfs.hadoop.authentication.type: kerberos
+      HTTPFS-SITE.XML_httpfs.hadoop.authentication.kerberos.principal: httpfs/httpfs@${KRB_REALM:-SPARK.EXAMPLE.ORG}
+      HTTPFS-SITE.XML_httpfs.hadoop.authentication.kerberos.keytab: /etc/secrets/hdfs.keytab
+    volumes:
+      - krb-conf:/etc/krb5:ro
+      - krb-sec-httpfs:/etc/secrets:ro
+
+  # hub i bramka SSH: keytab administracyjny (kprov/*, hdfsadm/*), sieć kadmin i konfiguracja klienta; zakładają principale studentów
+  jupyterhub:
+    depends_on:
+      kadmin:
+        condition: service_healthy
+    networks: [default, krbadmin]
+    environment:
+      KRB_REALM: ${KRB_REALM:-SPARK.EXAMPLE.ORG}
+      KRB_ADMIN_NAME: hub
+      KRB5_CONFIG: /etc/krb5/krb5.conf
+      KRB_RENEW_INTERVAL: ${KRB_RENEW_INTERVAL:-1800}
+    volumes:
+      - krb-conf:/etc/krb5:ro
+      - krb-sec-hub:/etc/secrets/krb:ro
+
+  ssh-gateway:
+    depends_on:
+      kadmin:
+        condition: service_healthy
+    networks: [default, krbadmin]
+    environment:
+      KRB_REALM: ${KRB_REALM:-SPARK.EXAMPLE.ORG}
+      KRB_ADMIN_NAME: ssh
+      KRB5_CONFIG: /etc/krb5/krb5.conf
+      KRB_RENEW_INTERVAL: ${KRB_RENEW_INTERVAL:-1800}
+    volumes:
+      - krb-conf:/etc/krb5:ro
+      - krb-sec-ssh:/etc/secrets/krb:ro
+
+  # master i workery Sparka (executory czytają krb5.conf i konfigurację Hadoopa z wolumenu krb-conf)
+  spark-master:
+    volumes:
+      - krb-conf:/etc/krb5:ro
+  spark-worker:
+    environment:
+      JAVA_HOME: /opt/java/openjdk-exec   # java 0711: executory niedumpowalne (patrz README, utwardzenie)
+    volumes:
+      - krb-conf:/etc/krb5:ro
+  spark-worker-2:
+    environment:
+      JAVA_HOME: /opt/java/openjdk-exec   # java 0711: executory niedumpowalne (patrz README, utwardzenie)
+    volumes:
+      - krb-conf:/etc/krb5:ro
+  spark-worker-3:
+    environment:
+      JAVA_HOME: /opt/java/openjdk-exec   # java 0711: executory niedumpowalne (patrz README, utwardzenie)
+    volumes:
+      - krb-conf:/etc/krb5:ro
+  spark-worker-4:
+    environment:
+      JAVA_HOME: /opt/java/openjdk-exec   # java 0711: executory niedumpowalne (patrz README, utwardzenie)
+    volumes:
+      - krb-conf:/etc/krb5:ro
+
+volumes:
+  kdc-data:
+  krb-conf:
+  krb-sec-namenode:
+  krb-sec-datanode:
+  krb-sec-datanode2:
+  krb-sec-httpfs:
+  krb-sec-hub:
+  krb-sec-ssh:
+  krb-sec-uiproxy:
+
+networks:
+  krbadmin:
+    name: spark_krbadmin

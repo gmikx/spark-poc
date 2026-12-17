@@ -9,3 +9,5 @@ export CASSANDRA_HOST=cassandra
 export NEO4J_URI=bolt://neo4j:7687
 export HADOOP_USER_NAME="$(id -un)"
 export HADOOP_CONF_DIR=/opt/spark/conf
+# Kerberos (tylko z nakładką compose.kerberos.yaml): konfiguracja Sparka z ustawieniami Kerberosa; bilet i jego odnawianie zakłada spark-login
+. /usr/local/bin/spark-krb-env

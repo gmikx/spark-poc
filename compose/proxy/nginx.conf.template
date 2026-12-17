@@ -155,10 +155,13 @@ server {
 
         # Interfejs NameNode (przeglądanie katalogów, DataNode'y); używa ścieżek bezwzględnych, więc przepisujemy je na /admin/hdfs/
         location ^~ /admin/hdfs/ {
-            set $nn http://namenode:9870;
+            # bez Kerberosa prosto do NameNode'a; z compose.kerberos-ui.yaml przez ui-proxy (SPNEGO i doas, tylko odczyt)
+            set $nn ${PUBLIC_HDFS_UI_UPSTREAM};
             rewrite ^/admin/hdfs/(.*)$ /$1 break;
             proxy_pass $nn;
             proxy_set_header Host $http_host;
+            # tożsamość administratora z bramki admin-auth; proxy_set_header nadpisuje to, co wysłał klient
+            proxy_set_header X-WEBAUTH-USER $webuser;
             proxy_set_header Accept-Encoding "";
             # strona główna NameNode przekierowuje na /dfshealth.html (bez prefiksu)
             proxy_redirect ~^https?://[^/]+/(.*)$ /admin/hdfs/$1;

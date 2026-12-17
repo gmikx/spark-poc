@@ -1,0 +1,42 @@
+#!/bin/bash
+# Bilet Kerberos studenta z keytabu (~/.config/spark/krb5.keytab, tylko dla właściciela): spark-krb-renew once | loop
+#   once  jedno kinit (kod wyjścia != 0 przy błędzie)
+#   loop  pętla w tle: odnawia bilet co SPARK_KRB_RENEW_INTERVAL s (domyślnie 1800); ponawia po błędzie co 60 s, więc sama się
+#         naprawia, gdy keytab pojawi się później albo KDC wróci. Z SPARK_KRB_WHILE_SSHD=1 (bramka SSH) kończy działanie, gdy użytkownik
+#         nie ma już żadnej sesji SSH. Z SPARK_KRB_STATE=<katalog> działa jedna pętla na użytkownika (flock) i loguje do pliku.
+set -u
+MODE=${1:-loop}
+KT=${SPARK_KRB_KEYTAB:-$HOME/.config/spark/krb5.keytab}
+PRINC=${SPARK_KRB_PRINCIPAL:-$(id -un)}
+EVERY=${SPARK_KRB_RENEW_INTERVAL:-1800}
+STATE=${SPARK_KRB_STATE:-}
+
+log() { echo "$(date -Is) spark-krb-renew[$PRINC]: $*" >&2; }
+
+once() {
+  [ -r "$KT" ] || { log "brak keytabu $KT (konto nie zostało jeszcze założone?)"; return 1; }
+  local out
+  out=$(kinit -kt "$KT" "$PRINC" 2>&1) || { log "kinit nie powiodło się: $out"; return 1; }
+}
+
+case $MODE in
+once) once ;;
+loop)
+  if [ -n "$STATE" ]; then
+    exec 9>"$STATE/renew.lock" && flock -n 9 || exit 0
+    exec >>"$STATE/renew.log" 2>&1
+  fi
+  [ -z "${SPARK_KRB_WHILE_SSHD:-}" ] || sleep 20
+  wait_s=$EVERY
+  while :; do
+    if [ -n "${SPARK_KRB_WHILE_SSHD:-}" ] && ! pgrep -u "$(id -u)" -x sshd >/dev/null; then
+      log "koniec ostatniej sesji SSH, kończę"; exit 0
+    fi
+    sleep 15
+    wait_s=$((wait_s - 15))
+    if [ "$wait_s" -le 0 ]; then
+      if once; then wait_s=$EVERY; else wait_s=60; fi
+    fi
+  done ;;
+*) echo "użycie: $0 once|loop" >&2; exit 2 ;;
+esac

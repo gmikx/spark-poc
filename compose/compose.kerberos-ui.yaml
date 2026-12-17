@@ -1,0 +1,65 @@
+# Interfejs NameNode dla administratorów (/admin/hdfs/) przy Kerberosie: nakładka na compose.kerberos.yaml + compose.monitoring.yaml + compose.proxy.yaml.
+# Włączenie: dopisz compose.kerberos-ui.yaml do STACK_FILES po compose.kerberos.yaml. Opis: README.md, "Interfejs NameNode dla administratorów".
+# Serwis ui-proxy (hdfs-ui/app.py) leży w sieciach spark_admin (nginx) i spark_hdfsui (tylko on, NameNode i KDC); nie ma go w spark_net, więc sesje studentów go nie widzą.
+# NameNode ufa mu jako proxy user wyłącznie z jego adresu i tylko dla listy HDFS_UI_USERS (domyślnie HUB_ADMINS; administratorzy dodani przez
+# grupę ADMIN_GROUP trzeba dopisać do HDFS_UI_USERS i zrestartować NameNode'a).
+services:
+  ui-proxy:
+    build: ./hdfs-ui
+    image: spark/hdfs-ui:latest
+    restart: always
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    hostname: ui-proxy
+    depends_on:
+      namenode:
+        condition: service_healthy
+    networks:
+      admin:
+        ipv4_address: 10.78.0.6
+      hdfsui:
+        ipv4_address: 10.79.0.10
+    environment:
+      KRB5_CONFIG: /etc/krb5/krb5.conf
+      UI_NAMENODE: http://namenode:9870
+      UI_USERS: ${HDFS_UI_USERS:-${HUB_ADMINS:-4alice}}
+      UI_ALLOW_FROM: 10.78.0.2
+      UI_BIND: 10.78.0.6
+      HDFS_ADMIN_USER: ${HDFS_ADMIN_USER:-hdfsadmin}
+    volumes:
+      - krb-conf:/etc/krb5:ro
+      - krb-sec-uiproxy:/etc/secrets:ro
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # ui-proxy musi uzyskać bilet, a nie ma sieci spark_net, więc KDC (port 88) jest też w spark_hdfsui
+  kdc:
+    networks:
+      default: {}
+      hdfsui: {}
+
+  namenode:
+    networks:
+      hdfsui: {}
+    environment:
+      # drugi interfejs sieciowy: RPC ma nasłuchiwać na wszystkich, nie tylko na adresie, na który wskaże nazwa hosta
+      HDFS-SITE.XML_dfs.namenode.rpc-bind-host: 0.0.0.0
+      CORE-SITE.XML_hadoop.proxyuser._hdfsui.hosts: 10.79.0.10
+      CORE-SITE.XML_hadoop.proxyuser._hdfsui.users: ${HDFS_UI_USERS:-${HUB_ADMINS:-4alice}}
+
+  proxy:
+    environment:
+      PUBLIC_HDFS_UI_UPSTREAM: http://ui-proxy:8080
+    depends_on:
+      - ui-proxy
+
+networks:
+  hdfsui:
+    name: spark_hdfsui
+    ipam:
+      config:
+        - subnet: 10.79.0.0/24
+          ip_range: 10.79.0.128/25

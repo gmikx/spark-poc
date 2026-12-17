@@ -3,7 +3,7 @@ FROM apache/spark:3.5.9-java17-python3
 USER root
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends python3-pip python3-venv curl git ca-certificates libopenblas0 libnss-wrapper \
+ && apt-get install -y --no-install-recommends python3-pip python3-venv curl git ca-certificates libopenblas0 libnss-wrapper krb5-user procps util-linux \
  && rm -rf /var/lib/apt/lists/*
 
 # jary pip-owego pyspark zastępujemy dowiązaniem do jarów Sparka z obrazu bazowego (ta sama wersja, SPARK_HOME wskazuje na /opt/spark)
@@ -15,6 +15,16 @@ RUN --mount=type=cache,target=/root/.cache/pip \
  && PYSPARK_DIR=$(python3 -c "import pyspark, os; print(os.path.dirname(pyspark.__file__))") \
  && rm -rf "$PYSPARK_DIR/jars" \
  && ln -s /opt/spark/jars "$PYSPARK_DIR/jars"
+
+# SPNEGO dla WebHDFS (compose.kerberos.yaml): moduł requests-kerberos wymaga zbudowania wiązań GSSAPI; narzędzia budowania nie zostają w obrazie
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends gcc python3-dev libkrb5-dev \
+ && pip3 install --no-cache-dir requests-kerberos \
+ && apt-get purge -y gcc python3-dev libkrb5-dev && apt-get autoremove -y \
+ && rm -rf /var/lib/apt/lists/*
+
+# krb5.conf z wolumenu krb-conf (montowanego w /etc/krb5 przy włączonym Kerberosie); bez niego działa domyślny plik z obrazu
+RUN mkdir -p /etc/krb5 && mv /etc/krb5.conf /etc/krb5/krb5.conf && ln -s /etc/krb5/krb5.conf /etc/krb5.conf
 
 ENV COURSIER_CACHE=/opt/coursier-cache
 ARG ALMOND_VERSION=0.14.1
@@ -39,6 +49,17 @@ RUN M=https://repo1.maven.org/maven2 \
 RUN useradd -m -u 1000 -s /bin/bash jovyan \
  && mkdir -p /home/jovyan/work /tmp/spark \
  && chown -R jovyan:jovyan /home/jovyan /tmp/spark
+
+# Kerberos (compose.kerberos.yaml): plugin przekazujący tokeny delegacyjne HDFS executorom (włączany tylko przez spark-krb.conf z nakładki,
+# bez Kerberosa nic nie robi) oraz skrypty sesji (odnawianie biletu, konfiguracja Sparka)
+COPY krb /tmp/krb
+RUN mkdir /tmp/krb/out \
+ && javac -cp "/opt/spark/jars/*" -d /tmp/krb/out /tmp/krb/KrbTokenPlugin.java \
+ && jar cf /opt/spark/jars/krb-token-plugin.jar -C /tmp/krb/out . \
+ && chmod 0644 /opt/spark/jars/krb-token-plugin.jar \
+ && install -m 0755 /tmp/krb/spark-krb-renew /usr/local/bin/spark-krb-renew \
+ && install -m 0644 /tmp/krb/spark-krb-env /tmp/krb/spark-krb-session /usr/local/bin/ \
+ && rm -rf /tmp/krb
 
 # install tworzy nowy plik z prawami 0644 (COPY przenosi też ACL z katalogu budowania, co blokuje odczyt przez użytkownika kontenera)
 COPY spark-defaults.conf predef.sc log4j2.properties core-site.xml hdfs-site.xml metrics.properties hdfs sparkhdfs.py sparkdb.py /tmp/
@@ -108,6 +129,13 @@ RUN chmod 0755 /usr/local/bin/cqlsh /usr/local/bin/cqlsh-real
 # przykładowe notebooki: cp /opt/spark-examples/*.ipynb ~
 COPY examples /opt/spark-examples
 RUN chmod -R a+rX /opt/spark-examples
+
+# Utwardzenie executorów (compose.kerberos.yaml ustawia JAVA_HOME tego drzewa tylko w workerach): java bez prawa odczytu (0711) oznacza proces jako
+# niedumpowalny, więc inny proces tego samego użytkownika (executor innego studenta) nie otworzy jego /proc/<pid>/mem ani environ.
+RUN J=/opt/java/openjdk X=/opt/java/openjdk-exec && mkdir -p $X/bin \
+ && for d in $(ls $J); do [ $d = bin ] || ln -s $J/$d $X/$d; done \
+ && for b in $(ls $J/bin); do ln -s $J/bin/$b $X/bin/$b; done \
+ && rm $X/bin/java && cp $J/bin/java $X/bin/java && chmod 0711 $X/bin/java
 
 USER jovyan
 WORKDIR /home/jovyan/work

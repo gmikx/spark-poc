@@ -1,5 +1,6 @@
 <?xml version="1.0"?>
-<configuration>
+<configuration xmlns:xi="http://www.w3.org/2001/XInclude">
   <property><name>dfs.replication</name><value>2</value></property>
   <property><name>dfs.client.use.datanode.hostname</name><value>false</value></property>
+  <xi:include href="file:///etc/krb5/hadoop-hdfs.xml"><xi:fallback/></xi:include>
 </configuration>

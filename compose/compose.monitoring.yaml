@@ -105,7 +105,7 @@ services:
 
   spark-master:
     environment:
-      SPARK_MASTER_OPTS: "-Dspark.deploy.defaultCores=${SPARK_DEFAULT_CORES:-1} -Dspark.ui.reverseProxy=true -Dspark.ui.reverseProxyUrl=https://${PUBLIC_HOST:-spark.example.org}/admin/spark"
+      SPARK_MASTER_OPTS: "-Dspark.deploy.defaultCores=${SPARK_DEFAULT_CORES:-1} -Dspark.worker.timeout=300 -Dspark.ui.reverseProxy=true -Dspark.ui.reverseProxyUrl=https://${PUBLIC_HOST:-spark.example.org}/admin/spark"
 
   proxy:
     networks:

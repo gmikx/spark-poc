@@ -40,3 +40,6 @@ volumes:
   prometheus-data:
     driver: local
     driver_opts: {type: none, o: bind, device: "${DATA_DIR:-/srv/spark-data}/prometheus-data"}
+  kdc-data:
+    driver: local
+    driver_opts: {type: none, o: bind, device: "${DATA_DIR:-/srv/spark-data}/kdc-data"}

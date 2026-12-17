@@ -84,6 +84,8 @@ c.DockerSpawner.name_template = "spark-user-{username}"
 c.DockerSpawner.cmd = [
     "bash", "-c",
     "export SPARK_LOCAL_HOSTNAME=$(hostname -i | awk '{print $1}'); "
+    # Kerberos (tylko z nakładką compose.kerberos.yaml): konfiguracja Sparka, pierwszy bilet i pętla odnawiania w tle
+    "[ -r /usr/local/bin/spark-krb-session ] && . /usr/local/bin/spark-krb-session; "
     # ~/przyklady zarządzamy my: pliki z obrazu wracają tam przy każdym starcie sesji (zmiany studenta nie są zachowywane);
     # kopiujemy tylko różniące się, żeby nie ruszać daty niezmienionych. Błędy kopiowania zostają widoczne w logu kontenera
     "mkdir -p \"$HOME/przyklady\"; for f in /opt/spark-examples/*; do "
@@ -179,6 +181,10 @@ def account_hook(spawner):
     neo4j_user, neo4j_password = prov.neo4j_credentials(spawner.user.name)
     uid, gid = (int(x) for x in spawner.extra_create_kwargs["user"].split(":"))
     prov.write_connection_file(spawner.environment["HOME"], uid, gid, spawner.user.name)
+    try:
+        prov.ensure_krb_principal(spawner.user.name, spawner.environment["HOME"], uid, gid)
+    except Exception as e:  # brak KDC nie blokuje logowania, tylko dostęp do HDFS (pętla odnawiania w sesji ponowi próbę po pojawieniu się keytabu)
+        spawner.log.error("Kerberos: nie udalo sie przygotowac konta uzytkownika %s: %s", spawner.user.name, e)
 
     spawner.environment = {
         **spawner.environment,
@@ -204,6 +210,11 @@ if AUTH_MODE == "ldap":
         "spark_shared-data": {"bind": "/shared", "mode": "ro"},
     }
     c.Spawner.pre_spawn_hook = pre_spawn
+
+# Kerberos dla HDFS (nakładka compose.kerberos.yaml ustawia KRB_REALM w hubie): sesje dostają publiczną konfigurację klienta (krb5.conf, XInclude Hadoopa)
+if os.environ.get("KRB_REALM"):
+    c.DockerSpawner.volumes = {**c.DockerSpawner.volumes, os.environ.get("KRB_CONF_VOLUME", "spark_krb-conf"): {"bind": "/etc/krb5", "mode": "ro"}}
+    c.DockerSpawner.environment = {**c.DockerSpawner.environment, "SPARK_KRB_RENEW_INTERVAL": os.environ.get("KRB_RENEW_INTERVAL", "1800")}
 
 c.Spawner.default_url = "/lab"
 c.Spawner.start_timeout = 120

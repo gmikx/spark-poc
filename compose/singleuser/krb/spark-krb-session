@@ -1,0 +1,7 @@
+# Start sesji notebooka (source z polecenia startowego huba), tylko przy nakładce Kerberos: konfiguracja Sparka, pierwszy bilet i pętla odnawiania w tle.
+if [ -r /etc/krb5/hadoop-core.xml ]; then
+  . /usr/local/bin/spark-krb-env
+  spark-krb-renew once || true
+  # bez przekierowania: komunikaty pętli trafiają do logu kontenera
+  spark-krb-renew loop &
+fi
