@@ -42,16 +42,22 @@ public class KrbTokenPlugin implements SparkPlugin {
 
   static void log(String m) { System.err.println("KrbTokenPlugin: " + m); }
 
+  // komunikaty informacyjne (ile tokenow pobrano) tylko po ustawieniu spark.krb.tokens.verbose=true; bledy wypisujemy zawsze
+  static void info(boolean verbose, String m) { if (verbose) log(m); }
+
   @Override public DriverPlugin driverPlugin() {
     return new DriverPlugin() {
       volatile byte[] tokens = new byte[0];
       Configuration hc;
       String[] extraFs;
 
-      private void fetch() throws Exception {
+      boolean verbose;
+
+      private void fetch(boolean relogin) throws Exception {
         UserGroupInformation ugi = UserGroupInformation.getCurrentUser();
-        // bilet w pamięci podręcznej mógł zostać odnowiony przez pętlę kinit; wczytujemy go ponownie
-        if (ugi.hasKerberosCredentials() && !UserGroupInformation.isLoginKeytabBased()) ugi.reloginFromTicketCache();
+        // bilet w pamięci podręcznej mógł zostać odnowiony przez pętlę kinit, więc przy odświeżeniu wczytujemy go ponownie;
+        // przy pierwszym pobraniu (tuż po zalogowaniu) nie trzeba, a Hadoop ostrzega przy ponownym logowaniu w ciągu 60 s
+        if (relogin && ugi.hasKerberosCredentials() && !UserGroupInformation.isLoginKeytabBased()) ugi.reloginFromTicketCache();
         Credentials creds = new Credentials();
         FileSystem fs = FileSystem.get(hc);
         fs.addDelegationTokens(ugi.getShortUserName(), creds);
@@ -61,7 +67,7 @@ public class KrbTokenPlugin implements SparkPlugin {
           p.getFileSystem(hc).addDelegationTokens(ugi.getShortUserName(), creds);
         }
         tokens = ser(creds);
-        log("driver: tokeny=" + creds.numberOfTokens() + " user=" + ugi.getShortUserName());
+        info(verbose, "driver: tokeny=" + creds.numberOfTokens() + " user=" + ugi.getShortUserName());
       }
 
       @Override public Map<String, String> init(SparkContext sc, PluginContext ctx) {
@@ -69,14 +75,15 @@ public class KrbTokenPlugin implements SparkPlugin {
         UserGroupInformation.setConfiguration(hc);
         if (!UserGroupInformation.isSecurityEnabled()) return Collections.emptyMap();
         extraFs = sc.getConf().get("spark.kerberos.access.hadoopFileSystems", "").split(",");
+        verbose = sc.getConf().getBoolean("spark.krb.tokens.verbose", false);
         try {
-          fetch();
+          fetch(false);
         } catch (Exception e) {
           throw new RuntimeException("KrbTokenPlugin: nie udalo sie pobrac tokenow (brak waznego biletu Kerberos? sprawdz klist)", e);
         }
         long every = sc.getConf().getTimeAsSeconds("spark.krb.tokens.refreshInterval", "6h");
         daemon("krb-token-refresh").scheduleWithFixedDelay(() -> {
-          try { fetch(); } catch (Throwable e) { log("driver: odswiezenie tokenow nie powiodlo sie: " + e); }
+          try { fetch(true); } catch (Throwable e) { log("driver: odswiezenie tokenow nie powiodlo sie: " + e); }
         }, every, every, TimeUnit.SECONDS);
         return Collections.emptyMap();
       }
@@ -88,6 +95,7 @@ public class KrbTokenPlugin implements SparkPlugin {
   @Override public ExecutorPlugin executorPlugin() {
     return new ExecutorPlugin() {
       private UserGroupInformation ugi;
+      private boolean verbose;
 
       private void pull(PluginContext ctx) throws Exception {
         byte[] t = (byte[]) ctx.ask("tokens");
@@ -97,7 +105,7 @@ public class KrbTokenPlugin implements SparkPlugin {
         ugi.addCredentials(c);
         UserGroupInformation login = UserGroupInformation.getLoginUser();
         if (login != ugi) login.addCredentials(c);
-        log("executor: tokeny=" + c.numberOfTokens());
+        info(verbose, "executor: tokeny=" + c.numberOfTokens());
       }
 
       @Override public void init(PluginContext ctx, Map<String, String> extra) {
@@ -106,6 +114,7 @@ public class KrbTokenPlugin implements SparkPlugin {
         if (!UserGroupInformation.isSecurityEnabled()) return;
         try {
           ugi = UserGroupInformation.getCurrentUser();
+          verbose = ctx.conf().getBoolean("spark.krb.tokens.verbose", false);
           pull(ctx);
           long every = ctx.conf().getTimeAsSeconds("spark.krb.tokens.pollInterval", "10m");
           daemon("krb-token-poll").scheduleWithFixedDelay(() -> {
