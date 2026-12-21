@@ -171,6 +171,8 @@ services:
 
   # hub i bramka SSH: keytab administracyjny (kprov/*, hdfsadm/*), sieć kadmin i konfiguracja klienta; zakładają principale studentów
   jupyterhub:
+    # bez domeny wyszukiwania hosta: inaczej "namenode" jest kanonizowane do FQDN z domeną wydziału i SPNEGO prosi o nieistniejący SPN HTTP/<fqdn>
+    dns_search: ["."]
     depends_on:
       kadmin:
         condition: service_healthy
@@ -185,6 +187,8 @@ services:
       - krb-sec-hub:/etc/secrets/krb:ro
 
   ssh-gateway:
+    # bez domeny wyszukiwania hosta: inaczej "namenode" jest kanonizowane do FQDN z domeną wydziału i SPNEGO prosi o nieistniejący SPN HTTP/<fqdn>
+    dns_search: ["."]
     depends_on:
       kadmin:
         condition: service_healthy
