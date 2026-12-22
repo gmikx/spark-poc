@@ -206,7 +206,9 @@ def pre_spawn(spawner):
     account_hook(spawner)
 
 
-if AUTH_MODE == "ldap":
+KUBE = os.environ.get("SPAWNER") == "kube"
+
+if AUTH_MODE == "ldap" and not KUBE:
     c.DockerSpawner.volumes = {
         os.environ.get("HOMES_VOLUME", "spark_homes"): "/home",
         "spark_nss": {"bind": "/nss", "mode": "ro"},
@@ -292,3 +294,77 @@ async def _handle_logout(self):
 
 
 LogoutHandler.handle_logout = _handle_logout
+
+
+# --- Kubernetes (k8s/): sesje jako pody w przestrzeniach nazw studentów zamiast kontenerów Dockera ---
+if KUBE:
+    import sys
+
+    sys.path.insert(0, "/etc/jupyterhub")
+    import k8s_student as k8s
+
+    c.JupyterHub.spawner_class = "kubespawner.KubeSpawner"
+    c.KubeSpawner.image = k8s.IMAGE
+    c.KubeSpawner.image_pull_policy = "Never"
+    c.KubeSpawner.pod_name_template = "session"  # jedna sesja na studenta; nazwa trafia do konfiguracji Sparka
+    c.KubeSpawner.service_account = "notebook"
+    c.KubeSpawner.automount_service_account_token = True  # sterownik Sparka tworzy executory
+    c.KubeSpawner.cmd = c.DockerSpawner.cmd
+    c.KubeSpawner.delete_stopped_pods = True
+    c.KubeSpawner.enable_user_namespaces = False
+    c.KubeSpawner.storage_pvc_ensure = False
+    c.KubeSpawner.mem_limit = os.environ["USER_MEM_LIMIT"]
+    c.KubeSpawner.mem_guarantee = os.environ.get("USER_MEM_GUARANTEE", "512M")
+    c.KubeSpawner.cpu_limit = float(os.environ["USER_CPU_LIMIT"])
+    c.KubeSpawner.cpu_guarantee = 0.25
+    c.KubeSpawner.common_labels = {"app": "session"}
+    c.KubeSpawner.environment = {**c.DockerSpawner.environment, "SPARK_KRB_RENEW_INTERVAL": os.environ.get("KRB_RENEW_INTERVAL", "1800")}
+    c.KubeSpawner.extra_pod_config = {
+        "enableServiceLinks": False,
+        "dnsConfig": k8s.dns_config(),
+        "hostname": os.environ.get("STUDENT_HOSTNAME", "spark0"),
+    }
+    # pierwszy bilet Kerberosa jest pobierany przy starcie: czekamy, aż KDC przyjmie połączenie z nowego poda (opóźnienie NetworkPolicy)
+    c.KubeSpawner.init_containers = [{
+        "name": "wait-for-kdc", "image": k8s.IMAGE, "imagePullPolicy": "Never",
+        "command": ["bash", "-c", "for i in $(seq 120); do (exec 3<>/dev/tcp/kdc/88) 2>/dev/null && exit 0; sleep 0.5; done; exit 0"],
+        "securityContext": k8s.CONTAINER_SECURITY,
+        "resources": {"requests": {"cpu": "50m", "memory": "32Mi"}, "limits": {"memory": "64Mi"}},
+    }]
+
+    def kube_pre_spawn(spawner):
+        login = spawner.user.name
+        if AUTH_MODE != "ldap":
+            raise RuntimeError("Kubernetes: obsługiwane jest tylko logowanie przez LDAP")
+        ldap_identity_hook(spawner)
+        account_hook(spawner)
+        uid, gid = (int(x) for x in spawner.extra_create_kwargs["user"].split(":"))
+        home = spawner.environment["HOME"]
+        ns = k8s.ensure_namespace(login, uid, gid)
+        k8s.ensure_config(ns, uid, gid)
+        k8s.ensure_volume(ns, "home", k8s.node_path(home))
+        k8s.ensure_volume(ns, "shared", os.environ.get("NODE_DATA_DIR", "/data") + "/shared-data")
+        with open(f"/nss/{login}.passwd") as p, open(f"/nss/{login}.group") as g:
+            k8s.apply({"apiVersion": "v1", "kind": "ConfigMap", "metadata": k8s.meta("nss", ns), "data": {"passwd": p.read(), "group": g.read()}})
+        spawner.namespace = ns
+        spawner.uid, spawner.gid = uid, gid
+        spawner.container_security_context = k8s.CONTAINER_SECURITY
+        spawner.pod_security_context = k8s.pod_security(uid, gid)  # także dla kontenera startowego (obraz ma użytkownika podanego nazwą)
+        spawner.working_dir = home
+        spawner.environment = {**spawner.environment, "NSS_WRAPPER_PASSWD": "/etc/nss-student/passwd",
+                               "NSS_WRAPPER_GROUP": "/etc/nss-student/group"}
+        spawner.volumes = [
+            {"name": "home", "persistentVolumeClaim": {"claimName": "home"}},
+            {"name": "shared", "persistentVolumeClaim": {"claimName": "shared", "readOnly": True}},
+            {"name": "krb-conf", "configMap": {"name": "krb-conf"}},
+            {"name": "nss", "configMap": {"name": "nss"}},
+        ]
+        spawner.volume_mounts = [
+            {"name": "home", "mountPath": home},
+            {"name": "shared", "mountPath": "/shared", "readOnly": True},
+            {"name": "krb-conf", "mountPath": "/etc/krb5", "readOnly": True},
+            {"name": "nss", "mountPath": "/etc/nss-student", "readOnly": True},
+        ]
+
+    c.Spawner.pre_spawn_hook = kube_pre_spawn
+    c.Spawner.start_timeout = 300

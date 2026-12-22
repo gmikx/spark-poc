@@ -4,10 +4,12 @@ set -euo pipefail
 # Dane dla skryptów PAM (uruchamianych przez sshd bez środowiska kontenera).
 umask 077
 {
-  for v in CASSANDRA_HOST CASSANDRA_ADMIN_USER CASSANDRA_ADMIN_PASSWORD CASSANDRA_PASSWORD_SECRET NEO4J_URI NEO4J_PASSWORD HDFS_ADMIN_USER HDFS_WEBHDFS KRB_REALM KRB_ADMIN_NAME KRB_ADMIN_KEYTAB KRB5_CONFIG KRB_RENEW_INTERVAL; do
+  for v in CASSANDRA_HOST CASSANDRA_ADMIN_USER CASSANDRA_ADMIN_PASSWORD CASSANDRA_PASSWORD_SECRET NEO4J_URI NEO4J_PASSWORD HDFS_ADMIN_USER HDFS_WEBHDFS KRB_REALM KRB_ADMIN_NAME KRB_ADMIN_KEYTAB KRB5_CONFIG KRB_RENEW_INTERVAL SPAWNER K8S_SA_DIR EXECUTOR_MEMORY EXECUTOR_CPU_REQUEST STUDENT_MAX_MEMORY; do
     echo "$v=${!v:-}"
   done
 } > /etc/spark/env
+# na Kubernetesie: publiczny certyfikat klastra dla sterowników uruchamianych przez studentów (token konta bramki zostaje tylko dla roota)
+[ -z "${K8S_SA_DIR:-}" ] || install -m 0644 "$K8S_SA_DIR/ca.crt" /etc/spark/k8s-ca.crt
 echo "${HUB_ADMINS:-}" | tr ',' '\n' > /etc/spark/admins
 echo "${ACCESS_GROUP:-sparkusers}" > /etc/spark/access_group
 # katalog z plikami hosta jest niedostępny dla zwykłych użytkowników sesji SSH (czyta go tylko root)

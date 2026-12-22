@@ -15,6 +15,8 @@ write_conf() {
  dns_lookup_realm = false
  dns_lookup_kdc = false
  dns_canonicalize_hostname = false
+ # bez doklejania domeny wyszukiwania do krótkich nazw: usługi to "namenode", "httpfs" (tak są nazwane principale)
+ qualify_shortname = ""
  rdns = false
  forwardable = true
  udp_preference_limit = 1
@@ -67,12 +69,15 @@ XML
 XML
   # domyślne ustawienia Sparka dla sesji i bramki SSH przy włączonym Kerberosie (dołączane do spark-defaults.conf przez spark-krb-env;
   # bez nakładki tego pliku nie ma, więc spark-defaults.conf z obrazu zostaje bez zmian)
+  # na Kubernetesie (SPARK_ON_K8S) tokeny rozdaje sam Spark, a ustawienia sesji składa k8s_student.py, więc plik jest pusty
+  if [ -n "${SPARK_ON_K8S:-}" ]; then : > /krb5-conf/spark-krb.conf; else
   cat > /krb5-conf/spark-krb.conf <<CONF
 spark.plugins                          KrbTokenPlugin
 spark.krb.tokens.refreshInterval       ${KRB_TOKEN_REFRESH:-6h}
 spark.krb.tokens.pollInterval          ${KRB_TOKEN_POLL:-10m}
 spark.executor.extraJavaOptions        -XX:+DisableAttachMechanism
 CONF
+  fi
   chmod 0644 /krb5-conf/hadoop-*.xml /krb5-conf/spark-krb.conf
 }
 
@@ -101,6 +106,7 @@ ACL
   ensure_keytab() {  # usługa plik principal...
     local svc=$1 file=$2; shift 2
     mkdir -p "/secrets/$svc"
+    chmod 0755 "/secrets/$svc"   # usługi nie-rootowe (ui-proxy) muszą wejść do katalogu; keytaby mają 0400
     [ -s "/secrets/$svc/$file" ] && return 0
     for p in "$@"; do
       has "$p@$REALM" || kadmin.local -q "addprinc -randkey $p@$REALM" >/dev/null

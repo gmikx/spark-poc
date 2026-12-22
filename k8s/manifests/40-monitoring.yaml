@@ -1,0 +1,252 @@
+# Monitoring i panele /admin/: odpowiednik compose.monitoring.yaml, compose.kerberos-ui.yaml i dashboardu z compose.yaml.
+apiVersion: v1
+kind: Service
+metadata: {name: prometheus, namespace: spark-admin}
+spec: {selector: {app: prometheus}, ports: [{port: 9090}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: grafana, namespace: spark-admin}
+spec: {selector: {app: grafana}, ports: [{port: 3000}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: admin-auth, namespace: spark-admin}
+spec: {selector: {app: admin-auth}, ports: [{port: 8080}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: ui-proxy, namespace: spark-admin}
+spec: {selector: {app: ui-proxy}, ports: [{port: 8080}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: dashboard, namespace: spark-admin}
+spec: {selector: {app: dashboard}, ports: [{port: 8088}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: dashboard-host, namespace: spark-admin}
+spec: {type: NodePort, externalTrafficPolicy: Local, selector: {app: dashboard}, ports: [{port: 8088, nodePort: 30088}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: node-exporter, namespace: spark-admin}
+spec: {selector: {app: node-exporter}, ports: [{port: 9100}]}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: prometheus, namespace: spark-admin}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: dashboard, namespace: spark-admin}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: spark-prometheus}
+rules:
+  - {apiGroups: [""], resources: [nodes, pods], verbs: [get, list, watch]}
+  - {apiGroups: [""], resources: [nodes/proxy, nodes/metrics], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: spark-prometheus}
+subjects: [{kind: ServiceAccount, name: prometheus, namespace: spark-admin}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: spark-prometheus}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: spark-dashboard}
+rules:
+  - {apiGroups: [""], resources: [pods], verbs: [get, list]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: spark-dashboard}
+subjects: [{kind: ServiceAccount, name: dashboard, namespace: spark-admin}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: spark-dashboard}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: prometheus, namespace: spark-admin}
+spec:
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: prometheus}}
+  template:
+    metadata: {labels: {app: prometheus}}
+    spec:
+      enableServiceLinks: false
+      serviceAccountName: prometheus
+      priorityClassName: system-node-critical
+      initContainers:
+        - name: own-data
+          image: spark/prometheus:latest
+          imagePullPolicy: Never
+          command: [chown, -R, "65534:65534", /prometheus]
+          securityContext: {runAsUser: 0}
+          volumeMounts: [{name: data, mountPath: /prometheus}]
+      containers:
+        - name: prometheus
+          image: spark/prometheus:latest
+          imagePullPolicy: Never
+          args:
+            - --config.file=/etc/prometheus-k8s/prometheus.yml
+            - --storage.tsdb.path=/prometheus
+            - --storage.tsdb.retention.time=__PROMETHEUS_RETENTION__
+            - --web.listen-address=0.0.0.0:9090
+            - --web.external-url=https://__PUBLIC_HOST__/admin/prometheus/
+            - --web.route-prefix=/
+          volumeMounts: [{name: data, mountPath: /prometheus}, {name: config, mountPath: /etc/prometheus-k8s}]
+      volumes:
+        - {name: data, hostPath: {path: /data/prometheus-data, type: DirectoryOrCreate}}
+        - {name: config, configMap: {name: prometheus-config}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: grafana, namespace: spark-admin}
+spec:
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: grafana}}
+  template:
+    metadata: {labels: {app: grafana}}
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      priorityClassName: system-node-critical
+      initContainers:
+        - name: own-data
+          image: spark/grafana:latest
+          imagePullPolicy: Never
+          command: [chown, -R, "472:0", /var/lib/grafana]
+          securityContext: {runAsUser: 0}
+          volumeMounts: [{name: data, mountPath: /var/lib/grafana}]
+      containers:
+        - name: grafana
+          image: spark/grafana:latest
+          imagePullPolicy: Never
+          env:
+            - {name: GF_SERVER_ROOT_URL, value: "https://__PUBLIC_HOST__/admin/grafana/"}
+            - {name: GF_SERVER_SERVE_FROM_SUB_PATH, value: "true"}
+            - {name: GF_SECURITY_ADMIN_PASSWORD, value: "__GRAFANA_ADMIN_PASSWORD__"}
+            - {name: GF_AUTH_DISABLE_LOGIN_FORM, value: "true"}
+            - {name: GF_AUTH_ANONYMOUS_ENABLED, value: "false"}
+            - {name: GF_AUTH_SIGNOUT_REDIRECT_URL, value: /admin/logout}
+            - {name: GF_AUTH_PROXY_ENABLED, value: "true"}
+            - {name: GF_AUTH_PROXY_HEADER_NAME, value: X-WEBAUTH-USER}
+            - {name: GF_AUTH_PROXY_HEADER_PROPERTY, value: username}
+            - {name: GF_AUTH_PROXY_AUTO_SIGN_UP, value: "true"}
+            - {name: GF_AUTH_PROXY_WHITELIST, value: 10.42.0.0/16}   # kto może się łączyć, ogranicza NetworkPolicy
+            - {name: GF_USERS_AUTO_ASSIGN_ORG_ROLE, value: Admin}
+            - {name: GF_USERS_ALLOW_SIGN_UP, value: "false"}
+            - {name: GF_ANALYTICS_REPORTING_ENABLED, value: "false"}
+            - {name: GF_ANALYTICS_CHECK_FOR_UPDATES, value: "false"}
+            - {name: GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH, value: /etc/grafana/dashboards/spark-platform.json}
+          readinessProbe: {tcpSocket: {port: 3000}, periodSeconds: 5, failureThreshold: 60}
+          volumeMounts: [{name: data, mountPath: /var/lib/grafana}, {name: dashboards, mountPath: /etc/grafana/dashboards}]
+      volumes:
+        - {name: data, hostPath: {path: /data/k8s/grafana-data, type: DirectoryOrCreate}}
+        - {name: dashboards, configMap: {name: grafana-dashboards}}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: node-exporter, namespace: spark-admin}
+spec:
+  selector: {matchLabels: {app: node-exporter}}
+  template:
+    metadata: {labels: {app: node-exporter}}
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      # bez hostPID: node-exporter czyta wtedy własne montowania (/host/...), a CPU i pamięć z /proc i tak dotyczą całej maszyny
+      containers:
+        - name: node-exporter
+          image: prom/node-exporter:v1.8.2
+          imagePullPolicy: IfNotPresent
+          args: [--path.rootfs=/host, "--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc|run|var/lib/docker/.+)($|/)"]
+          volumeMounts: [{name: root, mountPath: /host, readOnly: true}]
+      volumes:
+        - {name: root, hostPath: {path: /hostfs}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: admin-auth, namespace: spark-admin}
+spec:
+  selector: {matchLabels: {app: admin-auth}}
+  template:
+    metadata: {labels: {app: admin-auth}}
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      priorityClassName: system-node-critical
+      dnsConfig: {searches: [spark.svc.cluster.local]}
+      containers:
+        - name: admin-auth
+          image: spark-admin-auth:latest
+          imagePullPolicy: Never
+          env:
+            - {name: LDAP_URI, value: "__LDAP_URI__"}
+            - {name: LDAP_BASE_DN, value: "__LDAP_BASE_DN__"}
+            - {name: LDAP_USER_SEARCH_BASE, value: "__LDAP_USER_SEARCH_BASE__"}
+            - {name: LDAP_BIND_DN, value: "__LDAP_BIND_DN__"}
+            - {name: LDAP_BIND_PASSWORD, value: "__LDAP_BIND_PASSWORD__"}
+            - {name: LDAP_TLS_REQCERT, value: "__LDAP_TLS_REQCERT__"}
+            - {name: HUB_ADMINS, value: "__HUB_ADMINS__"}
+            - {name: ADMIN_GROUP, value: "__ADMIN_GROUP__"}
+          readinessProbe: {tcpSocket: {port: 8080}, periodSeconds: 5}
+          volumeMounts: [{name: host-etc, mountPath: /host-etc, readOnly: true}]
+      volumes:
+        - {name: host-etc, hostPath: {path: /host-etc, type: Directory}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: ui-proxy, namespace: spark-admin}
+spec:
+  selector: {matchLabels: {app: ui-proxy}}
+  template:
+    metadata: {labels: {app: ui-proxy}}
+    spec:
+      hostname: ui-proxy
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      priorityClassName: system-node-critical
+      dnsConfig: {searches: [spark.svc.cluster.local]}
+      containers:
+        - name: ui-proxy
+          image: spark/hdfs-ui:latest
+          imagePullPolicy: Never
+          env:
+            - {name: KRB5_CONFIG, value: /etc/krb5/krb5.conf}
+            - {name: UI_NAMENODE, value: "http://namenode:9870"}
+            - {name: UI_USERS, value: "__HDFS_UI_USERS__"}
+            - {name: UI_ALLOW_FROM, value: 10.42.0.0/16}   # kto może się łączyć, ogranicza NetworkPolicy
+            - {name: UI_BIND, value: 0.0.0.0}
+            - {name: HDFS_ADMIN_USER, value: "__HDFS_ADMIN_USER__"}
+          securityContext: {readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: conf, mountPath: /etc/krb5, readOnly: true}
+            - {name: sec, mountPath: /etc/secrets, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: conf, hostPath: {path: /data/k8s/krb/conf, type: DirectoryOrCreate}}
+        - {name: sec, hostPath: {path: /data/k8s/krb/sec/uiproxy, type: DirectoryOrCreate}}
+        - {name: tmp, emptyDir: {medium: Memory}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: dashboard, namespace: spark-admin}
+spec:
+  selector: {matchLabels: {app: dashboard}}
+  template:
+    metadata: {labels: {app: dashboard}}
+    spec:
+      enableServiceLinks: false
+      serviceAccountName: dashboard
+      containers:
+        - name: dashboard
+          image: spark/dashboard:latest
+          imagePullPolicy: Never
+          env:
+            - {name: SPAWNER, value: kube}
+            - {name: LOCAL_NODE_NAME, value: "__LOCAL_NODE_NAME__"}
+          readinessProbe: {tcpSocket: {port: 8088}, periodSeconds: 5}

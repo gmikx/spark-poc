@@ -1,0 +1,189 @@
+# Przestrzenie nazw platformy: "spark" (usługi, do których sięgają sesje) i "spark-admin" (monitoring i panele, niewidoczne dla studentów).
+# Przestrzenie studentów (student-<login>) tworzą hub i bramka SSH (compose/provision/k8s_student.py).
+apiVersion: v1
+kind: Namespace
+metadata: {name: spark}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: spark-admin}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: platform, namespace: spark}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: spark-admin}}
+---
+# z przestrzeni studentów tylko porty usług danych (bez kadmin, interfejsów WWW i baz innych niż własne konto)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: students-kdc, namespace: spark}
+spec:
+  podSelector: {matchLabels: {app: kdc}}
+  ingress:
+    - from: [{namespaceSelector: {matchExpressions: [{key: spark/student, operator: Exists}]}}]
+      ports: [{port: 88, protocol: TCP}, {port: 88, protocol: UDP}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: students-namenode, namespace: spark}
+spec:
+  podSelector: {matchLabels: {app: namenode}}
+  ingress:
+    - from: [{namespaceSelector: {matchExpressions: [{key: spark/student, operator: Exists}]}}]
+      ports: [{port: 8020}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: students-datanode, namespace: spark}
+spec:
+  podSelector: {matchExpressions: [{key: app, operator: In, values: [datanode, datanode2]}]}
+  ingress:
+    - from: [{namespaceSelector: {matchExpressions: [{key: spark/student, operator: Exists}]}}]
+      ports: [{port: 9866}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: students-httpfs, namespace: spark}
+spec:
+  podSelector: {matchLabels: {app: httpfs}}
+  ingress:
+    - from: [{namespaceSelector: {matchExpressions: [{key: spark/student, operator: Exists}]}}]
+      ports: [{port: 14000}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: students-cassandra, namespace: spark}
+spec:
+  podSelector: {matchLabels: {app: cassandra}}
+  ingress:
+    - from: [{namespaceSelector: {matchExpressions: [{key: spark/student, operator: Exists}]}}]
+      ports: [{port: 9042}]
+    - from: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.42.0.0/16]}}]   # port na hoście (tylko adres pętli zwrotnej)
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: students-neo4j, namespace: spark}
+spec:
+  podSelector: {matchLabels: {app: neo4j}}
+  ingress:
+    - from: [{namespaceSelector: {matchExpressions: [{key: spark/student, operator: Exists}]}}]
+      ports: [{port: 7687}]
+    - from: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.42.0.0/16]}}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: hub, namespace: spark}
+spec:
+  podSelector: {matchLabels: {app: jupyterhub}}
+  ingress:
+    - from: [{namespaceSelector: {matchExpressions: [{key: spark/student, operator: Exists}]}}]
+      ports: [{port: 8081}]
+    - from: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.42.0.0/16]}}]
+---
+# wejścia z zewnątrz klastra (porty publikowane na hoście)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: proxy, namespace: spark}
+spec:
+  podSelector: {matchLabels: {app: proxy}}
+  ingress:
+    - from: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.42.0.0/16]}}]
+---
+# bramka SSH: port 22 z zewnątrz, a sterowniki uruchomione przez SSH przyjmują połączenia executorów studentów na losowych portach
+# (dostępu do cudzego sterownika broni spark.authenticate)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: ssh-gateway, namespace: spark}
+spec:
+  podSelector: {matchLabels: {app: ssh-gateway}}
+  ingress: [{}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: default, namespace: spark-admin}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {}}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: from-proxy, namespace: spark-admin}
+spec:
+  podSelector: {matchExpressions: [{key: app, operator: In, values: [grafana, prometheus, admin-auth, dashboard, ui-proxy]}]}
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: spark}}
+          podSelector: {matchLabels: {app: proxy}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: dashboard-local, namespace: spark-admin}
+spec:
+  podSelector: {matchLabels: {app: dashboard}}
+  ingress:
+    - from: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.42.0.0/16]}}]
+---
+# hub i bramka SSH zakładają przestrzenie studentów i ich zasoby (odpowiednik dostępu huba do gniazda Dockera, ale węższy)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: spark-provisioner}
+rules:
+  - apiGroups: [""]
+    resources: [namespaces, persistentvolumes]
+    verbs: [get, list, create, patch, update]
+  - apiGroups: [""]
+    resources: [pods, configmaps, services, persistentvolumeclaims, serviceaccounts, resourcequotas]
+    verbs: [get, list, watch, create, update, patch, delete, deletecollection]
+  - apiGroups: [""]
+    resources: [serviceaccounts/token]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [get, list, watch]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, rolebindings]
+    verbs: [get, list, create, patch, update]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, list, create, patch, update]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: provisioner, namespace: spark}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: spark-provisioner}
+subjects: [{kind: ServiceAccount, name: provisioner, namespace: spark}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: spark-provisioner}
+---
+# usługa z externalIPs przechwytuje w klastrze ruch do podanego adresu (np. NameNode'a): zabronione w przestrzeniach studentów
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: student-no-external-ips}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - {apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [services]}
+  validations:
+    - expression: "!has(object.spec.externalIPs) || size(object.spec.externalIPs) == 0"
+      message: usługi z externalIPs są zabronione w przestrzeniach studentów
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: student-no-external-ips}
+spec:
+  policyName: student-no-external-ips
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions: [{key: spark/student, operator: Exists}]

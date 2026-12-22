@@ -1,0 +1,348 @@
+# KDC, kadmin, HDFS (NameNode + 2 DataNode'y) i HttpFS. Ustawienia odpowiadają compose.hdfs.yaml i compose.kerberos.yaml.
+# Katalogi /data/... na węźle to <DANE> z hosta: te same co przy Compose (hdfs-name, hdfs-data, kdc-data) plus k8s/krb/* na keytaby.
+apiVersion: v1
+kind: Service
+metadata: {name: kdc, namespace: spark}
+spec: {clusterIP: None, selector: {app: kdc}, ports: [{name: tcp, port: 88}, {name: udp, port: 88, protocol: UDP}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: kadmin, namespace: spark}
+spec: {clusterIP: None, selector: {app: kadmin}, ports: [{port: 749}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: namenode, namespace: spark}
+spec: {clusterIP: None, selector: {app: namenode}, ports: [{name: rpc, port: 8020}, {name: http, port: 9870}, {name: jmx, port: 9101}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: datanode, namespace: spark}
+spec: {clusterIP: None, selector: {app: datanode}, ports: [{name: data, port: 9866}, {name: jmx, port: 9101}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: datanode2, namespace: spark}
+spec: {clusterIP: None, selector: {app: datanode2}, ports: [{name: data, port: 9866}, {name: jmx, port: 9101}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: httpfs, namespace: spark}
+spec: {clusterIP: None, selector: {app: httpfs}, ports: [{port: 14000}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: kdc, namespace: spark}
+spec:
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: kdc}}
+  template:
+    metadata: {labels: {app: kdc}}
+    spec:
+      hostname: kdc
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      priorityClassName: system-node-critical
+      containers:
+        - name: kdc
+          image: spark/kerberos:latest
+          imagePullPolicy: Never
+          args: [kdc]
+          env:
+            - {name: KRB_REALM, value: "__KRB_REALM__"}
+            - {name: KRB_MASTER_PASSWORD, value: "__KRB_MASTER_PASSWORD__"}
+            - {name: KRB_TLS_PASSWORD, value: "__KRB_TLS_PASSWORD__"}
+            - {name: KRB_TICKET_LIFETIME, value: "__KRB_TICKET_LIFETIME__"}
+            - {name: KRB_RENEW_LIFETIME, value: "__KRB_RENEW_LIFETIME__"}
+            - {name: SPARK_ON_K8S, value: "1"}
+          readinessProbe: {tcpSocket: {port: 88}, periodSeconds: 5}
+          volumeMounts: [{name: db, mountPath: /var/lib/krb5kdc}]
+      volumes:
+        - {name: db, hostPath: {path: /data/kdc-data, type: DirectoryOrCreate}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: kadmin, namespace: spark}
+spec:
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: kadmin}}
+  template:
+    metadata: {labels: {app: kadmin}}
+    spec:
+      hostname: kadmin
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      priorityClassName: system-node-critical
+      containers:
+        - name: kadmin
+          image: spark/kerberos:latest
+          imagePullPolicy: Never
+          args: [kadmin]
+          env:
+            - {name: KRB_REALM, value: "__KRB_REALM__"}
+            - {name: KRB_MASTER_PASSWORD, value: "__KRB_MASTER_PASSWORD__"}
+            - {name: KRB_TLS_PASSWORD, value: "__KRB_TLS_PASSWORD__"}
+            - {name: KRB_TICKET_LIFETIME, value: "__KRB_TICKET_LIFETIME__"}
+            - {name: KRB_RENEW_LIFETIME, value: "__KRB_RENEW_LIFETIME__"}
+            - {name: SPARK_ON_K8S, value: "1"}
+          readinessProbe: {tcpSocket: {port: 749}, periodSeconds: 5}
+          volumeMounts:
+            - {name: db, mountPath: /var/lib/krb5kdc}
+            - {name: conf, mountPath: /krb5-conf}
+            - {name: sec, mountPath: /secrets}
+      volumes:
+        - {name: db, hostPath: {path: /data/kdc-data, type: DirectoryOrCreate}}
+        - {name: conf, hostPath: {path: /data/k8s/krb/conf, type: DirectoryOrCreate}}
+        - {name: sec, hostPath: {path: /data/k8s/krb/sec, type: DirectoryOrCreate}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: namenode, namespace: spark}
+spec:
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: namenode}}
+  template:
+    metadata: {labels: {app: namenode}}
+    spec:
+      hostname: namenode
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      priorityClassName: system-node-critical
+      initContainers:
+        -
+          name: wait-for-keytab
+          image: spark/hdfs:latest
+          imagePullPolicy: Never
+          command: [bash, -c, "until [ -s /etc/secrets/hdfs.keytab ] && [ -s /etc/krb5/hadoop-core.xml ] && (exec 3<>/dev/tcp/kdc/88) 2>/dev/null; do sleep 2; done"]
+          volumeMounts: [{name: conf, mountPath: /etc/krb5, readOnly: true}, {name: sec, mountPath: /etc/secrets, readOnly: true}]
+      containers:
+        - name: namenode
+          image: spark/hdfs:latest
+          imagePullPolicy: Never
+          args: [hdfs, namenode]
+          securityContext: {runAsUser: 0, runAsGroup: 0}
+          env:
+            - {name: CORE-SITE.XML_fs.defaultFS, value: "hdfs://namenode:8020"}
+            - {name: HDFS-SITE.XML_dfs.replication, value: "2"}
+            - {name: HDFS-SITE.XML_dfs.permissions.enabled, value: "true"}
+            - {name: HDFS-SITE.XML_dfs.permissions.superusergroup, value: hdfs-brak-grupy}
+            - {name: HDFS-SITE.XML_dfs.webhdfs.enabled, value: "true"}
+            - {name: HDFS-SITE.XML_dfs.webhdfs.user.provider.user.pattern, value: "^[A-Za-z0-9_][A-Za-z0-9._-]*[$]?$"}
+            - {name: HDFS-SITE.XML_dfs.namenode.datanode.registration.ip-hostname-check, value: "false"}
+            - {name: HDFS-SITE.XML_dfs.client.use.datanode.hostname, value: "false"}
+            - {name: HDFS-SITE.XML_dfs.datanode.use.datanode.hostname, value: "false"}
+            - {name: HADOOP_USER_NAME, value: "__HDFS_ADMIN_USER__"}
+            - {name: ENSURE_NAMENODE_DIR, value: /hdfs/name/current}
+            - {name: HDFS-SITE.XML_dfs.namenode.name.dir, value: "file:///hdfs/name"}
+            - {name: HADOOP_HEAPSIZE_MAX, value: "__HDFS_NN_HEAP__"}
+            - {name: HDFS_NAMENODE_OPTS, value: "-javaagent:/opt/jmx/agent.jar=9101:/opt/jmx/jmx.yml"}
+            - {name: HADOOP_OPTS, value: "-Djava.security.krb5.conf=/etc/krb5/krb5.conf"}
+            - {name: KRB5_CONFIG, value: /etc/krb5/krb5.conf}
+            - {name: CORE-SITE.XML_hadoop.security.authentication, value: kerberos}
+            - {name: CORE-SITE.XML_hadoop.rpc.protection, value: authentication}
+            - {name: CORE-SITE.XML_hadoop.security.auth_to_local, value: "RULE:[2:$1@$0](nn@__KRB_REALM__)s/.*/__HDFS_ADMIN_USER__/ RULE:[2:$1@$0](hdfsadm@__KRB_REALM__)s/.*/__HDFS_ADMIN_USER__/ RULE:[2:$1@$0](dn@__KRB_REALM__)s/.*/_dn/ RULE:[2:$1@$0](httpfs@__KRB_REALM__)s/.*/_httpfs/ RULE:[2:$1@$0](HTTP@__KRB_REALM__)s/.*/_http/ RULE:[2:$1@$0](hdfsui@__KRB_REALM__)s/.*/_hdfsui/ DEFAULT"}
+            - {name: CORE-SITE.XML_hadoop.http.authentication.type, value: kerberos}
+            - {name: CORE-SITE.XML_hadoop.http.authentication.kerberos.principal, value: "HTTP/_HOST@__KRB_REALM__"}
+            - {name: CORE-SITE.XML_hadoop.http.authentication.kerberos.keytab, value: /etc/secrets/hdfs.keytab}
+            # adresy podów nie są stałe, więc ogranicza principal (keytab ma tylko ta usługa) i sieć podów
+            - {name: CORE-SITE.XML_hadoop.proxyuser._httpfs.hosts, value: 10.42.0.0/16}
+            - {name: CORE-SITE.XML_hadoop.proxyuser._httpfs.users, value: "*"}
+            - {name: CORE-SITE.XML_hadoop.proxyuser._hdfsui.hosts, value: 10.42.0.0/16}
+            - {name: CORE-SITE.XML_hadoop.proxyuser._hdfsui.users, value: "__HDFS_UI_USERS__"}
+            - {name: HDFS-SITE.XML_dfs.block.access.token.enable, value: "true"}
+            - {name: HDFS-SITE.XML_dfs.namenode.delegation.token.renew-interval, value: "86400000"}
+            - {name: HDFS-SITE.XML_dfs.namenode.delegation.token.max-lifetime, value: "604800000"}
+            - {name: HDFS-SITE.XML_dfs.data.transfer.protection, value: authentication}
+            - {name: HDFS-SITE.XML_dfs.namenode.kerberos.principal, value: "nn/namenode@__KRB_REALM__"}
+            - {name: HDFS-SITE.XML_dfs.namenode.keytab.file, value: /etc/secrets/hdfs.keytab}
+            - {name: HDFS-SITE.XML_dfs.namenode.kerberos.internal.spnego.principal, value: "HTTP/namenode@__KRB_REALM__"}
+            - {name: HDFS-SITE.XML_dfs.web.authentication.kerberos.principal, value: "HTTP/_HOST@__KRB_REALM__"}
+            - {name: HDFS-SITE.XML_dfs.web.authentication.kerberos.keytab, value: /etc/secrets/hdfs.keytab}
+            - {name: SSL-SERVER.XML_ssl.server.keystore.type, value: pkcs12}
+            - {name: SSL-SERVER.XML_ssl.server.keystore.location, value: /etc/secrets/keystore.p12}
+            - {name: SSL-SERVER.XML_ssl.server.keystore.password, value: "__KRB_TLS_PASSWORD__"}
+            - {name: SSL-SERVER.XML_ssl.server.keystore.keypassword, value: "__KRB_TLS_PASSWORD__"}
+            - {name: HDFS-SITE.XML_dfs.http.policy, value: HTTP_AND_HTTPS}
+          readinessProbe: {tcpSocket: {port: 8020}, periodSeconds: 10, failureThreshold: 30}
+          volumeMounts:
+            - {name: data, mountPath: /hdfs/name}
+            - {name: conf, mountPath: /etc/krb5, readOnly: true}
+            - {name: sec, mountPath: /etc/secrets, readOnly: true}
+      volumes:
+        - {name: data, hostPath: {path: /data/hdfs-name, type: DirectoryOrCreate}}
+        - {name: conf, hostPath: {path: /data/k8s/krb/conf, type: DirectoryOrCreate}}
+        - {name: sec, hostPath: {path: /data/k8s/krb/sec/namenode, type: DirectoryOrCreate}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: datanode, namespace: spark}
+spec:
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: datanode}}
+  template:
+    metadata: {labels: {app: datanode}}
+    spec:
+      hostname: datanode
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      priorityClassName: system-node-critical
+      initContainers:
+        - name: wait-for-keytab
+          image: spark/hdfs:latest
+          imagePullPolicy: Never
+          command: [bash, -c, "until [ -s /etc/secrets/hdfs.keytab ] && [ -s /etc/krb5/hadoop-core.xml ] && (exec 3<>/dev/tcp/kdc/88) 2>/dev/null; do sleep 2; done"]
+          volumeMounts: [{name: conf, mountPath: /etc/krb5, readOnly: true}, {name: sec, mountPath: /etc/secrets, readOnly: true}]
+      containers:
+        - name: datanode
+          image: spark/hdfs:latest
+          imagePullPolicy: Never
+          args: [hdfs, datanode]
+          securityContext: {runAsUser: 0, runAsGroup: 0}
+          env:
+            - {name: CORE-SITE.XML_fs.defaultFS, value: "hdfs://namenode:8020"}
+            - {name: HDFS-SITE.XML_dfs.replication, value: "2"}
+            - {name: HDFS-SITE.XML_dfs.permissions.enabled, value: "true"}
+            - {name: HDFS-SITE.XML_dfs.client.use.datanode.hostname, value: "false"}
+            - {name: HDFS-SITE.XML_dfs.datanode.use.datanode.hostname, value: "false"}
+            - {name: HDFS-SITE.XML_dfs.datanode.data.dir, value: "file:///hdfs/data"}
+            - {name: HADOOP_HEAPSIZE_MAX, value: "__HDFS_DN_HEAP__"}
+            - {name: HDFS_DATANODE_OPTS, value: "-javaagent:/opt/jmx/agent.jar=9101:/opt/jmx/jmx.yml"}
+            - {name: HADOOP_OPTS, value: "-Djava.security.krb5.conf=/etc/krb5/krb5.conf"}
+            - {name: KRB5_CONFIG, value: /etc/krb5/krb5.conf}
+            - {name: CORE-SITE.XML_hadoop.security.authentication, value: kerberos}
+            - {name: CORE-SITE.XML_hadoop.rpc.protection, value: authentication}
+            - {name: CORE-SITE.XML_hadoop.security.auth_to_local, value: "RULE:[2:$1@$0](nn@__KRB_REALM__)s/.*/__HDFS_ADMIN_USER__/ RULE:[2:$1@$0](hdfsadm@__KRB_REALM__)s/.*/__HDFS_ADMIN_USER__/ RULE:[2:$1@$0](dn@__KRB_REALM__)s/.*/_dn/ DEFAULT"}
+            - {name: CORE-SITE.XML_hadoop.http.authentication.type, value: kerberos}
+            - {name: CORE-SITE.XML_hadoop.http.authentication.kerberos.principal, value: "HTTP/_HOST@__KRB_REALM__"}
+            - {name: CORE-SITE.XML_hadoop.http.authentication.kerberos.keytab, value: /etc/secrets/hdfs.keytab}
+            - {name: HDFS-SITE.XML_dfs.block.access.token.enable, value: "true"}
+            - {name: HDFS-SITE.XML_dfs.data.transfer.protection, value: authentication}
+            - {name: HDFS-SITE.XML_dfs.namenode.kerberos.principal, value: "nn/namenode@__KRB_REALM__"}
+            - {name: HDFS-SITE.XML_dfs.datanode.kerberos.principal, value: "dn/_HOST@__KRB_REALM__"}
+            - {name: HDFS-SITE.XML_dfs.datanode.keytab.file, value: /etc/secrets/hdfs.keytab}
+            - {name: HDFS-SITE.XML_dfs.web.authentication.kerberos.principal, value: "HTTP/_HOST@__KRB_REALM__"}
+            - {name: HDFS-SITE.XML_dfs.web.authentication.kerberos.keytab, value: /etc/secrets/hdfs.keytab}
+            - {name: SSL-SERVER.XML_ssl.server.keystore.type, value: pkcs12}
+            - {name: SSL-SERVER.XML_ssl.server.keystore.location, value: /etc/secrets/keystore.p12}
+            - {name: SSL-SERVER.XML_ssl.server.keystore.password, value: "__KRB_TLS_PASSWORD__"}
+            - {name: SSL-SERVER.XML_ssl.server.keystore.keypassword, value: "__KRB_TLS_PASSWORD__"}
+            - {name: HDFS-SITE.XML_dfs.http.policy, value: HTTPS_ONLY}
+          volumeMounts:
+            - {name: data, mountPath: /hdfs/data}
+            - {name: conf, mountPath: /etc/krb5, readOnly: true}
+            - {name: sec, mountPath: /etc/secrets, readOnly: true}
+      volumes:
+        - {name: data, hostPath: {path: /data/hdfs-data, type: DirectoryOrCreate}}
+        - {name: conf, hostPath: {path: /data/k8s/krb/conf, type: DirectoryOrCreate}}
+        - {name: sec, hostPath: {path: /data/k8s/krb/sec/datanode, type: DirectoryOrCreate}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: datanode2, namespace: spark}
+spec:
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: datanode2}}
+  template:
+    metadata: {labels: {app: datanode2}}
+    spec:
+      hostname: datanode2
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      priorityClassName: system-node-critical
+      initContainers:
+        - name: wait-for-keytab
+          image: spark/hdfs:latest
+          imagePullPolicy: Never
+          command: [bash, -c, "until [ -s /etc/secrets/hdfs.keytab ] && [ -s /etc/krb5/hadoop-core.xml ] && (exec 3<>/dev/tcp/kdc/88) 2>/dev/null; do sleep 2; done"]
+          volumeMounts: [{name: conf, mountPath: /etc/krb5, readOnly: true}, {name: sec, mountPath: /etc/secrets, readOnly: true}]
+      containers:
+        - name: datanode2
+          image: spark/hdfs:latest
+          imagePullPolicy: Never
+          args: [hdfs, datanode]
+          securityContext: {runAsUser: 0, runAsGroup: 0}
+          env:
+            - {name: CORE-SITE.XML_fs.defaultFS, value: "hdfs://namenode:8020"}
+            - {name: HDFS-SITE.XML_dfs.replication, value: "2"}
+            - {name: HDFS-SITE.XML_dfs.permissions.enabled, value: "true"}
+            - {name: HDFS-SITE.XML_dfs.client.use.datanode.hostname, value: "false"}
+            - {name: HDFS-SITE.XML_dfs.datanode.use.datanode.hostname, value: "false"}
+            - {name: HDFS-SITE.XML_dfs.datanode.data.dir, value: "file:///hdfs/data"}
+            - {name: HADOOP_HEAPSIZE_MAX, value: "__HDFS_DN_HEAP__"}
+            - {name: HDFS_DATANODE_OPTS, value: "-javaagent:/opt/jmx/agent.jar=9101:/opt/jmx/jmx.yml"}
+            - {name: HADOOP_OPTS, value: "-Djava.security.krb5.conf=/etc/krb5/krb5.conf"}
+            - {name: KRB5_CONFIG, value: /etc/krb5/krb5.conf}
+            - {name: CORE-SITE.XML_hadoop.security.authentication, value: kerberos}
+            - {name: CORE-SITE.XML_hadoop.rpc.protection, value: authentication}
+            - {name: CORE-SITE.XML_hadoop.security.auth_to_local, value: "RULE:[2:$1@$0](nn@__KRB_REALM__)s/.*/__HDFS_ADMIN_USER__/ RULE:[2:$1@$0](hdfsadm@__KRB_REALM__)s/.*/__HDFS_ADMIN_USER__/ RULE:[2:$1@$0](dn@__KRB_REALM__)s/.*/_dn/ DEFAULT"}
+            - {name: CORE-SITE.XML_hadoop.http.authentication.type, value: kerberos}
+            - {name: CORE-SITE.XML_hadoop.http.authentication.kerberos.principal, value: "HTTP/_HOST@__KRB_REALM__"}
+            - {name: CORE-SITE.XML_hadoop.http.authentication.kerberos.keytab, value: /etc/secrets/hdfs.keytab}
+            - {name: HDFS-SITE.XML_dfs.block.access.token.enable, value: "true"}
+            - {name: HDFS-SITE.XML_dfs.data.transfer.protection, value: authentication}
+            - {name: HDFS-SITE.XML_dfs.namenode.kerberos.principal, value: "nn/namenode@__KRB_REALM__"}
+            - {name: HDFS-SITE.XML_dfs.datanode.kerberos.principal, value: "dn/_HOST@__KRB_REALM__"}
+            - {name: HDFS-SITE.XML_dfs.datanode.keytab.file, value: /etc/secrets/hdfs.keytab}
+            - {name: HDFS-SITE.XML_dfs.web.authentication.kerberos.principal, value: "HTTP/_HOST@__KRB_REALM__"}
+            - {name: HDFS-SITE.XML_dfs.web.authentication.kerberos.keytab, value: /etc/secrets/hdfs.keytab}
+            - {name: SSL-SERVER.XML_ssl.server.keystore.type, value: pkcs12}
+            - {name: SSL-SERVER.XML_ssl.server.keystore.location, value: /etc/secrets/keystore.p12}
+            - {name: SSL-SERVER.XML_ssl.server.keystore.password, value: "__KRB_TLS_PASSWORD__"}
+            - {name: SSL-SERVER.XML_ssl.server.keystore.keypassword, value: "__KRB_TLS_PASSWORD__"}
+            - {name: HDFS-SITE.XML_dfs.http.policy, value: HTTPS_ONLY}
+          volumeMounts:
+            - {name: data, mountPath: /hdfs/data}
+            - {name: conf, mountPath: /etc/krb5, readOnly: true}
+            - {name: sec, mountPath: /etc/secrets, readOnly: true}
+      volumes:
+        - {name: data, hostPath: {path: /data/hdfs-data-2, type: DirectoryOrCreate}}
+        - {name: conf, hostPath: {path: /data/k8s/krb/conf, type: DirectoryOrCreate}}
+        - {name: sec, hostPath: {path: /data/k8s/krb/sec/datanode2, type: DirectoryOrCreate}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: httpfs, namespace: spark}
+spec:
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: httpfs}}
+  template:
+    metadata: {labels: {app: httpfs}}
+    spec:
+      hostname: httpfs
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      priorityClassName: system-node-critical
+      initContainers:
+        - name: wait-for-keytab
+          image: spark/hdfs:latest
+          imagePullPolicy: Never
+          command: [bash, -c, "until [ -s /etc/secrets/hdfs.keytab ] && [ -s /etc/krb5/hadoop-core.xml ] && (exec 3<>/dev/tcp/kdc/88) 2>/dev/null; do sleep 2; done"]
+          volumeMounts: [{name: conf, mountPath: /etc/krb5, readOnly: true}, {name: sec, mountPath: /etc/secrets, readOnly: true}]
+      containers:
+        - name: httpfs
+          image: spark/hdfs:latest
+          imagePullPolicy: Never
+          args: [hdfs, httpfs]
+          securityContext: {runAsUser: 0, runAsGroup: 0}
+          env:
+            - {name: HADOOP_OPTS, value: "-Djava.security.krb5.conf=/etc/krb5/krb5.conf"}
+            - {name: CORE-SITE.XML_fs.defaultFS, value: "hdfs://namenode:8020"}
+            - {name: CORE-SITE.XML_hadoop.security.authentication, value: kerberos}
+            - {name: CORE-SITE.XML_hadoop.rpc.protection, value: authentication}
+            - {name: CORE-SITE.XML_hadoop.security.auth_to_local, value: "RULE:[2:$1@$0](httpfs@__KRB_REALM__)s/.*/_httpfs/ RULE:[2:$1@$0](hdfsadm@__KRB_REALM__)s/.*/__HDFS_ADMIN_USER__/ DEFAULT"}
+            - {name: HDFS-SITE.XML_dfs.namenode.kerberos.principal, value: "nn/namenode@__KRB_REALM__"}
+            - {name: HDFS-SITE.XML_dfs.data.transfer.protection, value: authentication}
+            - {name: HDFS-SITE.XML_dfs.client.use.datanode.hostname, value: "false"}
+            - {name: HTTPFS-SITE.XML_httpfs.authentication.type, value: kerberos}
+            - {name: HTTPFS-SITE.XML_httpfs.authentication.kerberos.principal, value: "HTTP/httpfs@__KRB_REALM__"}
+            - {name: HTTPFS-SITE.XML_httpfs.authentication.kerberos.keytab, value: /etc/secrets/hdfs.keytab}
+            - {name: HTTPFS-SITE.XML_httpfs.hadoop.authentication.type, value: kerberos}
+            - {name: HTTPFS-SITE.XML_httpfs.hadoop.authentication.kerberos.principal, value: "httpfs/httpfs@__KRB_REALM__"}
+            - {name: HTTPFS-SITE.XML_httpfs.hadoop.authentication.kerberos.keytab, value: /etc/secrets/hdfs.keytab}
+          readinessProbe: {tcpSocket: {port: 14000}, periodSeconds: 10, failureThreshold: 30}
+          volumeMounts:
+            - {name: conf, mountPath: /etc/krb5, readOnly: true}
+            - {name: sec, mountPath: /etc/secrets, readOnly: true}
+      volumes:
+        - {name: conf, hostPath: {path: /data/k8s/krb/conf, type: DirectoryOrCreate}}
+        - {name: sec, hostPath: {path: /data/k8s/krb/sec/httpfs, type: DirectoryOrCreate}}

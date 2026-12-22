@@ -8,7 +8,7 @@ RUN apt-get update \
       openssh-server libnss-ldapd libpam-ldapd nslcd libpam-modules less nano vim-tiny iputils-ping \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir -p /run/sshd /etc/spark /usr/local/lib/spark
-COPY provision/spark_provision.py /usr/local/lib/spark/spark_provision.py
+COPY provision/spark_provision.py provision/k8s_student.py /usr/local/lib/spark/
 COPY ssh/entrypoint.sh ssh/spark-authz ssh/spark-login /usr/local/bin/
 COPY ssh/spark-env.sh /etc/profile.d/spark-env.sh
 COPY ssh/zz-zsh.sh /etc/profile.d/zz-zsh.sh

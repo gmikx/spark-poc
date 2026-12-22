@@ -77,6 +77,13 @@ bring_up() {
 }
 
 CMD=${1:-status}; shift || true
+# Po przełączeniu na Kubernetesa (k8s/) te same katalogi danych obsługuje k3s: dwa stosy naraz uszkodziłyby HDFS i bazy.
+case "$CMD" in
+  up|start|restart|cassandra-rename|neo4j-rotate-password)
+    if docker ps --format '{{.Names}}' | grep -qx "${K3S_NAME:-spark-k3s}"; then
+      echo "Działa stos na Kubernetesie (k8s/stack.sh). Najpierw: k8s/stack.sh down"; exit 1
+    fi ;;
+esac
 case "$CMD" in
   up)      cassandra_sync_name
            "${DC[@]}" build spark-master   # obraz spark-node jest bazą dla bramki SSH

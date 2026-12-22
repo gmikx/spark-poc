@@ -1,0 +1,33 @@
+# Symulowany LDAP (jak compose.ldap-demo.yaml): tylko gdy w .env nie ma prawdziwego LDAP_URI. ConfigMap ldap-demo tworzy stack.sh.
+apiVersion: v1
+kind: Service
+metadata: {name: openldap, namespace: spark}
+spec: {selector: {app: openldap}, ports: [{port: 389}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: openldap, namespace: spark}
+spec:
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: openldap}}
+  template:
+    metadata: {labels: {app: openldap}}
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      containers:
+        - name: openldap
+          image: osixia/openldap:1.5.0
+          imagePullPolicy: IfNotPresent
+          args: [--copy-service]
+          env:
+            - {name: LDAP_ORGANISATION, value: PoC}
+            - {name: LDAP_DOMAIN, value: poc.local}
+            - {name: LDAP_ADMIN_PASSWORD, value: "__LDAP_ADMIN_PASSWORD__"}
+            - {name: LDAP_TLS, value: "false"}
+          readinessProbe: {tcpSocket: {port: 389}, periodSeconds: 5}
+          volumeMounts:
+            - {name: ldif, mountPath: /container/service/slapd/assets/config/bootstrap/ldif/custom/50-bootstrap.ldif, subPath: bootstrap.ldif}
+            - {name: ldif, mountPath: /container/service/slapd/assets/config/bootstrap/ldif/02-security.ldif, subPath: 02-security.ldif}
+      volumes:
+        - {name: ldif, configMap: {name: ldap-demo}}

@@ -8,6 +8,7 @@ NameNode wymaga SPNEGO na całym porcie WWW, a przeglądarka administratora nie 
     (LISTSTATUS, GETFILESTATUS, GETCONTENTSUMMARY...) bez OPEN, więc nie pobiera zawartości plików; resztę (/conf, /logs, /stacks, PUT, DELETE) odrzuca.
 Nie ma uprawnień superużytkownika ani nie podszywa się pod studentów (lista UI_USERS to konta administratorów).
 """
+import ipaddress
 import os
 import re
 import subprocess
@@ -23,7 +24,7 @@ from requests_kerberos import OPTIONAL, HTTPKerberosAuth
 NAMENODE = os.environ.get("UI_NAMENODE", "http://namenode:9870")
 KEYTAB = os.environ.get("UI_KEYTAB", "/etc/secrets/ui.keytab")
 PRINCIPAL = os.environ.get("UI_PRINCIPAL", "hdfsui/ui-proxy")
-ALLOW_FROM = {a.strip() for a in os.environ.get("UI_ALLOW_FROM", "10.78.0.2").split(",") if a.strip()}
+ALLOW_FROM = [ipaddress.ip_network(a.strip()) for a in os.environ.get("UI_ALLOW_FROM", "10.78.0.2").split(",") if a.strip()]
 USERS = {u.strip() for u in os.environ.get("UI_USERS", "").split(",") if u.strip()}
 SUPERUSER = os.environ.get("HDFS_ADMIN_USER", "")
 BIND = os.environ.get("UI_BIND", "0.0.0.0")
@@ -95,7 +96,7 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(code, (why + "\n").encode(), [("Content-Type", "text/plain; charset=utf-8")])
 
     def handle_any(self):
-        if self.client_address[0] not in ALLOW_FROM:
+        if not any(ipaddress.ip_address(self.client_address[0]) in net for net in ALLOW_FROM):
             return self.deny(403, "zrodlo niedozwolone")
         user = self.headers.get("X-WEBAUTH-USER", "")
         if self.command not in ("GET", "HEAD"):

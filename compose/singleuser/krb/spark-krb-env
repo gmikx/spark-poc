@@ -3,7 +3,7 @@
 if [ -r /etc/krb5/spark-krb.conf ]; then
   _d="${XDG_CACHE_HOME:-$HOME/.cache}/spark-conf"
   if mkdir -p "$_d" 2>/dev/null && cp -f /opt/spark/conf/* "$_d/" 2>/dev/null \
-     && { cat /opt/spark/conf/spark-defaults.conf; echo; cat /etc/krb5/spark-krb.conf; } > "$_d/spark-defaults.conf.$$" 2>/dev/null \
+     && { cat /opt/spark/conf/spark-defaults.conf; echo; cat /etc/krb5/spark-krb.conf; [ -z "${SPARK_K8S_USER_CONF:-}" ] || cat "$SPARK_K8S_USER_CONF" 2>/dev/null; } > "$_d/spark-defaults.conf.$$" 2>/dev/null \
      && mv -f "$_d/spark-defaults.conf.$$" "$_d/spark-defaults.conf"; then
     export SPARK_CONF_DIR="$_d"
   fi

@@ -1,0 +1,92 @@
+# Cassandra i Neo4j: te same obrazy, ustawienia i katalogi danych co przy Compose.
+apiVersion: v1
+kind: Service
+metadata: {name: cassandra, namespace: spark}
+spec: {clusterIP: None, selector: {app: cassandra}, ports: [{port: 9042}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: neo4j, namespace: spark}
+spec: {clusterIP: None, selector: {app: neo4j}, ports: [{name: http, port: 7474}, {name: bolt, port: 7687}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: cassandra-host, namespace: spark}
+spec: {type: NodePort, externalTrafficPolicy: Local, selector: {app: cassandra}, ports: [{port: 9042, nodePort: 30942}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: neo4j-host, namespace: spark}
+spec:
+  type: NodePort
+  externalTrafficPolicy: Local
+  selector: {app: neo4j}
+  ports: [{name: http, port: 7474, nodePort: 30474}, {name: bolt, port: 7687, nodePort: 30687}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: cassandra, namespace: spark}
+spec:
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: cassandra}}
+  template:
+    metadata: {labels: {app: cassandra}}
+    spec:
+      hostname: cassandra
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      priorityClassName: system-node-critical
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: cassandra
+          image: cassandra:5.0
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - "sed -i 's/^authenticator:.*/authenticator: PasswordAuthenticator/; s/^authorizer:.*/authorizer: CassandraAuthorizer/' /etc/cassandra/cassandra.yaml && exec docker-entrypoint.sh cassandra -f"
+          env:
+            - {name: MAX_HEAP_SIZE, value: "__CASSANDRA_HEAP__"}
+            - {name: HEAP_NEWSIZE, value: 128M}
+            - {name: CASSANDRA_CLUSTER_NAME, value: "__CASSANDRA_CLUSTER_NAME__"}
+            - {name: PROBE_PASSWORD, value: "__CASSANDRA_ADMIN_PASSWORD__"}
+          readinessProbe:
+            exec: {command: [sh, -c, "cqlsh -u cassandra -p \"$PROBE_PASSWORD\" -e 'describe keyspaces' >/dev/null 2>&1"]}
+            periodSeconds: 15
+            timeoutSeconds: 10
+            failureThreshold: 40
+          volumeMounts: [{name: data, mountPath: /var/lib/cassandra}]
+      volumes:
+        - {name: data, hostPath: {path: /data/cassandra-data, type: DirectoryOrCreate}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: neo4j, namespace: spark}
+spec:
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: neo4j}}
+  template:
+    metadata: {labels: {app: neo4j}}
+    spec:
+      hostname: neo4j
+      enableServiceLinks: false   # inaczej zmienne NEO4J_* z usług trafiłyby do konfiguracji bazy
+      automountServiceAccountToken: false
+      priorityClassName: system-node-critical
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: neo4j
+          image: neo4j:5-community
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: NEO4J_AUTH, value: "neo4j/__NEO4J_PASSWORD__"}
+            - {name: NEO4J_server_memory_heap_initial__size, value: "__NEO4J_HEAP__"}
+            - {name: NEO4J_server_memory_heap_max__size, value: "__NEO4J_HEAP__"}
+            - {name: NEO4J_server_memory_pagecache_size, value: "__NEO4J_PAGECACHE__"}
+            - {name: NEO4J_PLUGINS, value: '["graph-data-science"]'}
+            - {name: NEO4J_dbms_security_procedures_unrestricted, value: "gds.*"}
+            - {name: NEO4J_dbms_security_procedures_allowlist, value: "gds.*"}
+          readinessProbe: {tcpSocket: {port: 7687}, periodSeconds: 10, failureThreshold: 60}
+          volumeMounts: [{name: data, mountPath: /data}, {name: plugins, mountPath: /plugins}]
+      volumes:
+        - {name: data, hostPath: {path: /data/neo4j-data, type: DirectoryOrCreate}}
+        - {name: plugins, hostPath: {path: /data/k8s/neo4j-plugins, type: DirectoryOrCreate}}

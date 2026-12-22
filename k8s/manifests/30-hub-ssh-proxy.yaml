@@ -1,0 +1,202 @@
+# JupyterHub (KubeSpawner), bramka SSH i nginx. Ustawienia jak w compose.yaml, compose.ldap.yaml, compose.ssh.yaml i compose.proxy.yaml.
+apiVersion: v1
+kind: Service
+metadata: {name: jupyterhub, namespace: spark}
+spec: {publishNotReadyAddresses: true, selector: {app: jupyterhub}, ports: [{name: http, port: 8000}, {name: api, port: 8081}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: jupyterhub-host, namespace: spark}
+spec: {type: NodePort, externalTrafficPolicy: Local, selector: {app: jupyterhub}, ports: [{port: 8000, nodePort: 30000}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: ssh-gateway, namespace: spark}
+spec: {type: NodePort, externalTrafficPolicy: Local, selector: {app: ssh-gateway}, ports: [{port: 22, nodePort: 30022}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: proxy, namespace: spark}
+spec:
+  type: NodePort
+  externalTrafficPolicy: Local
+  selector: {app: proxy}
+  ports: [{name: http, port: 80, nodePort: 30080}, {name: https, port: 443, nodePort: 30443}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: jupyterhub, namespace: spark}
+spec:
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: jupyterhub}}
+  template:
+    metadata: {labels: {app: jupyterhub}}
+    spec:
+      enableServiceLinks: false
+      serviceAccountName: provisioner
+      priorityClassName: system-node-critical
+      # hub łączy się sam ze sobą (proxy -> API) po nazwie "jupyterhub": w swoim podzie przez pętlę zwrotną, bo powrót przez usługę
+      # blokuje NetworkPolicy; sesje studentów rozwiązują tę samą nazwę do usługi przez domenę wyszukiwania
+      hostAliases: [{ip: 127.0.0.1, hostnames: [jupyterhub]}]
+      dnsConfig: {searches: [spark.svc.cluster.local]}
+      initContainers:
+        - name: wait-for-services
+          image: spark-jupyterhub:latest
+          imagePullPolicy: Never
+          command: [bash, -c, "until [ -s /etc/secrets/krb/admin.keytab ] && (exec 3<>/dev/tcp/cassandra/9042) 2>/dev/null; do sleep 3; done"]
+          volumeMounts: [{name: krb-sec, mountPath: /etc/secrets/krb, readOnly: true}]
+      containers:
+        - name: jupyterhub
+          image: spark-jupyterhub:latest
+          imagePullPolicy: Never
+          env:
+            - {name: SPAWNER, value: kube}
+            - {name: SINGLEUSER_IMAGE, value: "spark/spark-node:latest"}
+            - {name: DOCKER_NETWORK, value: unused}
+            - {name: NEO4J_PASSWORD, value: "__NEO4J_PASSWORD__"}
+            - {name: USER_MEM_LIMIT, value: "__USER_MEM_LIMIT__"}
+            - {name: USER_CPU_LIMIT, value: "__USER_CPU_LIMIT__"}
+            - {name: USER_IDLE_TIMEOUT, value: "__USER_IDLE_TIMEOUT__"}
+            - {name: KERNEL_IDLE_TIMEOUT, value: "__KERNEL_IDLE_TIMEOUT__"}
+            - {name: STUDENT_HOSTNAME, value: "__STUDENT_HOSTNAME__"}
+            - {name: EXECUTOR_MEMORY, value: "__EXECUTOR_MEMORY__"}
+            - {name: EXECUTOR_CPU_REQUEST, value: "__EXECUTOR_CPU_REQUEST__"}
+            - {name: STUDENT_MAX_MEMORY, value: "__STUDENT_MAX_MEMORY__"}
+            - {name: AUTH_MODE, value: ldap}
+            - {name: LDAP_URI, value: "__LDAP_URI__"}
+            - {name: LDAP_BASE_DN, value: "__LDAP_BASE_DN__"}
+            - {name: LDAP_USER_SEARCH_BASE, value: "__LDAP_USER_SEARCH_BASE__"}
+            - {name: LDAP_BIND_DN, value: "__LDAP_BIND_DN__"}
+            - {name: LDAP_BIND_PASSWORD, value: "__LDAP_BIND_PASSWORD__"}
+            - {name: LDAP_TLS_REQCERT, value: "__LDAP_TLS_REQCERT__"}
+            - {name: HUB_ADMINS, value: "__HUB_ADMINS__"}
+            - {name: ACCESS_GROUP, value: "__ACCESS_GROUP__"}
+            - {name: CASSANDRA_HOST, value: cassandra}
+            - {name: CASSANDRA_ADMIN_USER, value: cassandra}
+            - {name: CASSANDRA_ADMIN_PASSWORD, value: "__CASSANDRA_ADMIN_PASSWORD__"}
+            - {name: CASSANDRA_PASSWORD_SECRET, value: "__CASSANDRA_PASSWORD_SECRET__"}
+            - {name: HDFS_ADMIN_USER, value: "__HDFS_ADMIN_USER__"}
+            - {name: HDFS_WEBHDFS, value: "http://namenode:9870"}
+            - {name: KRB_REALM, value: "__KRB_REALM__"}
+            - {name: KRB_ADMIN_NAME, value: hub}
+            - {name: KRB5_CONFIG, value: /etc/krb5/krb5.conf}
+            - {name: KRB_RENEW_INTERVAL, value: "__KRB_RENEW_INTERVAL__"}
+          readinessProbe: {httpGet: {path: /hub/health, port: 8000}, periodSeconds: 5, failureThreshold: 60}
+          volumeMounts:
+            - {name: hub-data, mountPath: /srv/jupyterhub}
+            - {name: shared, mountPath: /shared-data, readOnly: true}
+            - {name: homes, mountPath: /home}
+            - {name: nss, mountPath: /nss}
+            - {name: host-etc, mountPath: /host-etc, readOnly: true}
+            - {name: krb-conf, mountPath: /etc/krb5, readOnly: true}
+            - {name: krb-sec, mountPath: /etc/secrets/krb, readOnly: true}
+      volumes:
+        - {name: hub-data, hostPath: {path: /data/k8s/hub-data, type: DirectoryOrCreate}}
+        - {name: shared, hostPath: {path: /data/shared-data, type: DirectoryOrCreate}}
+        - {name: homes, hostPath: {path: /data/homes, type: DirectoryOrCreate}}
+        - {name: nss, hostPath: {path: /data/k8s/nss, type: DirectoryOrCreate}}
+        - {name: host-etc, hostPath: {path: /host-etc, type: Directory}}
+        - {name: krb-conf, hostPath: {path: /data/k8s/krb/conf, type: DirectoryOrCreate}}
+        - {name: krb-sec, hostPath: {path: /data/k8s/krb/sec/hub, type: DirectoryOrCreate}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: ssh-gateway, namespace: spark}
+spec:
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: ssh-gateway}}
+  template:
+    metadata: {labels: {app: ssh-gateway}}
+    spec:
+      hostname: "__STUDENT_HOSTNAME__"
+      enableServiceLinks: false
+      serviceAccountName: provisioner
+      # na bramce pracują studenci, więc token huba nie może leżeć pod zwykłą ścieżką z prawami do odczytu dla wszystkich
+      automountServiceAccountToken: false
+      priorityClassName: system-node-critical
+      dnsConfig: {searches: [spark.svc.cluster.local]}
+      initContainers:
+        - name: wait-for-services
+          image: spark/ssh-gateway:latest
+          imagePullPolicy: Never
+          command: [bash, -c, "until [ -s /etc/secrets/krb/admin.keytab ] && (exec 3<>/dev/tcp/cassandra/9042) 2>/dev/null; do sleep 3; done"]
+          volumeMounts: [{name: krb-sec, mountPath: /etc/secrets/krb, readOnly: true}]
+      containers:
+        - name: ssh-gateway
+          image: spark/ssh-gateway:latest
+          imagePullPolicy: Never
+          env:
+            - {name: SPAWNER, value: kube}
+            - {name: K8S_SA_DIR, value: /run/spark-sa}
+            - {name: EXECUTOR_MEMORY, value: "__EXECUTOR_MEMORY__"}
+            - {name: EXECUTOR_CPU_REQUEST, value: "__EXECUTOR_CPU_REQUEST__"}
+            - {name: STUDENT_MAX_MEMORY, value: "__STUDENT_MAX_MEMORY__"}
+            - {name: LDAP_URI, value: "__LDAP_URI__"}
+            - {name: LDAP_BASE_DN, value: "__LDAP_BASE_DN__"}
+            - {name: LDAP_USER_SEARCH_BASE, value: "__LDAP_USER_SEARCH_BASE__"}
+            - {name: LDAP_BIND_DN, value: "__LDAP_BIND_DN__"}
+            - {name: LDAP_BIND_PASSWORD, value: "__LDAP_BIND_PASSWORD__"}
+            - {name: LDAP_TLS_REQCERT, value: "__LDAP_TLS_REQCERT__"}
+            - {name: HUB_ADMINS, value: "__HUB_ADMINS__"}
+            - {name: ACCESS_GROUP, value: "__ACCESS_GROUP__"}
+            - {name: CASSANDRA_HOST, value: cassandra}
+            - {name: CASSANDRA_ADMIN_USER, value: cassandra}
+            - {name: CASSANDRA_ADMIN_PASSWORD, value: "__CASSANDRA_ADMIN_PASSWORD__"}
+            - {name: CASSANDRA_PASSWORD_SECRET, value: "__CASSANDRA_PASSWORD_SECRET__"}
+            - {name: NEO4J_URI, value: "bolt://neo4j:7687"}
+            - {name: NEO4J_PASSWORD, value: "__NEO4J_PASSWORD__"}
+            - {name: HDFS_ADMIN_USER, value: "__HDFS_ADMIN_USER__"}
+            - {name: HDFS_WEBHDFS, value: "http://namenode:9870"}
+            - {name: KRB_REALM, value: "__KRB_REALM__"}
+            - {name: KRB_ADMIN_NAME, value: ssh}
+            - {name: KRB5_CONFIG, value: /etc/krb5/krb5.conf}
+            - {name: KRB_RENEW_INTERVAL, value: "__KRB_RENEW_INTERVAL__"}
+          resources: {limits: {memory: 8Gi, cpu: "4"}, requests: {memory: 512Mi, cpu: 250m}}
+          readinessProbe: {tcpSocket: {port: 22}, periodSeconds: 5}
+          volumeMounts:
+            - {name: homes, mountPath: /home}
+            - {name: host-etc, mountPath: /run/spark-host/etc, readOnly: true}
+            - {name: hostkeys, mountPath: /etc/ssh/hostkeys}
+            - {name: krb-conf, mountPath: /etc/krb5, readOnly: true}
+            - {name: krb-sec, mountPath: /etc/secrets/krb, readOnly: true}
+            - {name: sa, mountPath: /run/spark-sa, readOnly: true}
+      volumes:
+        - {name: homes, hostPath: {path: /data/homes, type: DirectoryOrCreate}}
+        - {name: host-etc, hostPath: {path: /host-etc, type: Directory}}
+        - {name: hostkeys, hostPath: {path: /data/k8s/ssh-hostkeys, type: DirectoryOrCreate}}
+        - {name: krb-conf, hostPath: {path: /data/k8s/krb/conf, type: DirectoryOrCreate}}
+        - {name: krb-sec, hostPath: {path: /data/k8s/krb/sec/ssh, type: DirectoryOrCreate}}
+        - name: sa
+          projected:
+            defaultMode: 0400   # tylko root (spark-login), nie studenci
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 3600}
+              - configMap: {name: kube-root-ca.crt, items: [{key: ca.crt, path: ca.crt}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: proxy, namespace: spark}
+spec:
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: proxy}}
+  template:
+    metadata: {labels: {app: proxy}}
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      priorityClassName: system-node-critical
+      containers:
+        - name: proxy
+          image: spark-proxy:latest
+          imagePullPolicy: Never
+          env:
+            - {name: PUBLIC_HOST, value: "__PUBLIC_HOST__"}
+            - {name: PUBLIC_HDFS_UI_UPSTREAM, value: "http://ui-proxy.spark-admin.svc.cluster.local:8080"}
+            - {name: NGINX_ENVSUBST_FILTER, value: ^PUBLIC_}
+          readinessProbe: {tcpSocket: {port: 443}, periodSeconds: 5}
+          volumeMounts:
+            - {name: certs, mountPath: /certs}
+            - {name: template, mountPath: /etc/nginx/templates}
+      volumes:
+        - {name: certs, hostPath: {path: /data/k8s/certs, type: DirectoryOrCreate}}
+        - {name: template, configMap: {name: nginx-template}}   # stack.sh: compose/proxy/nginx.conf.template z nazwami klastra

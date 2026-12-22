@@ -75,6 +75,20 @@ try:
             krb_session(entry)
         except Exception:
             log(f"BLAD kerberos-sesja {user}: {traceback.format_exc(limit=1).strip().splitlines()[-1]}")
+    if os.environ.get("SPAWNER") == "kube":  # executory jako pody w przestrzeni studenta
+        try:
+            import k8s_student as k8s
+
+            def write_private(name, text):
+                with prov.as_user(entry.pw_uid, entry.pw_gid):
+                    target = prov._mkdirs_private(entry.pw_dir, ".config", "spark")
+                    fd = os.open(os.path.join(target, name), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+                    with os.fdopen(fd, "w") as f:
+                        f.write(text)
+
+            k8s.ssh_setup(user, entry.pw_uid, entry.pw_gid, entry.pw_dir, write_private)
+        except Exception:
+            log(f"BLAD k8s {user}: {traceback.format_exc(limit=1).strip().splitlines()[-1]}")
 except Exception:
     log(f"BLAD {user} (uid={os.getuid()} python={sys.executable} path={sys.path}): {traceback.format_exc()}")
 sys.exit(0)

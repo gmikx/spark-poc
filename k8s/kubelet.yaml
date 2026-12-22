@@ -1,0 +1,6 @@
+# Przy braku pamięci w sesji ginie tylko proces, który ją zajął (np. kernel notebooka), a nie cały kontener: tak jak w Dockerze.
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+singleProcessOOMKill: true
+# obrazy Sparka są importowane (imagePullPolicy: Never), więc kubelet nie może ich usuwać przy zapełnieniu dysku
+imageGCHighThresholdPercent: 100

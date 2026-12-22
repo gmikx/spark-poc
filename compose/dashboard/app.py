@@ -12,8 +12,10 @@ MASTER_URL = os.environ.get("SPARK_MASTER_UI", "http://spark-master:8080")
 LOCAL_NODE = os.environ.get("LOCAL_NODE_NAME", "host")
 NODE_NAMES = dict(p.split("=", 1) for p in os.environ.get("NODE_NAMES", "").split(",") if "=" in p)
 
+KUBE = os.environ.get("SPAWNER") == "kube"
+
 app = Flask(__name__, static_folder="static")
-client = docker.from_env()
+client = None if KUBE else docker.from_env()
 
 ROLES = {
     "spark-master": "spark-master",
@@ -84,8 +86,36 @@ def spark_state():
         return None
 
 
+def pod_nodes():
+    """Kubernetes: te same węzły grafu co z Dockera, ale z listy podów (usługi platformy, sesje i executory studentów)."""
+    sa = "/var/run/secrets/kubernetes.io/serviceaccount"
+    with open(sa + "/token") as f:
+        headers = {"Authorization": "Bearer " + f.read()}
+    pods = requests.get("https://kubernetes.default.svc/api/v1/pods", headers=headers, verify=sa + "/ca.crt", timeout=5).json()["items"]
+    nodes, env_of = {}, {}
+    for p in pods:
+        ns, labels = p["metadata"]["namespace"], p["metadata"].get("labels", {})
+        student = ns.removeprefix("student-") if ns.startswith("student-") else None
+        if not student and ns not in ("spark", "spark-admin"):
+            continue
+        if student and labels.get("spark-role") == "executor":
+            ident, kind, label = f"{student}/{p['metadata']['name'][-6:]}", "spark-worker", "executor " + student
+        elif student:
+            ident, kind, label = "spark-user-" + student, "notebook", "spark-user-" + student
+        else:
+            label = labels.get("app", p["metadata"]["name"])
+            ident, kind = label, role_of(label, {"com.docker.compose.service": label})
+        conditions = {c["type"]: c["status"] for c in p["status"].get("conditions", [])}
+        phase = p["status"].get("phase")
+        nodes[ident] = {"id": ident, "label": label, "kind": kind, "host": LOCAL_NODE, "ip": p["status"].get("podIP"),
+                        "status": "running" if phase == "Running" and conditions.get("Ready") == "True" else (phase or "").lower(),
+                        "image": p["spec"]["containers"][0]["image"], "depends_on": [], "student": student}
+        env_of[ident] = []
+    return nodes, env_of
+
+
 def build_graph():
-    nodes, env_of = container_nodes()
+    nodes, env_of = pod_nodes() if KUBE else container_nodes()
     edges = []
 
     def edge(src, dst, kind):
@@ -111,6 +141,17 @@ def build_graph():
             m = re.match(r"\w+://([^:/]+)", env.get("NEO4J_URI", ""))
             if m:
                 edge(n["id"], m.group(1), "data")
+
+    if KUBE:  # bez mastera: executory należą do sesji swojego studenta
+        for n in list(nodes.values()):
+            if n["kind"] == "notebook":
+                edge("jupyterhub", n["id"], "spawns")
+                edge(n["id"], "namenode", "data")
+                edge(n["id"], "cassandra", "data")
+                edge(n["id"], "neo4j", "data")
+            elif n.get("student"):
+                edge("spark-user-" + n["student"], n["id"], "spark")
+        return {"time": time.time(), "master_alive": True, "nodes": list(nodes.values()), "edges": edges}
 
     spark = spark_state()
     master_up = bool(spark) and spark.get("status") == "ALIVE"
