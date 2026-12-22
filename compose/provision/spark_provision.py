@@ -14,6 +14,7 @@ import shutil
 import re
 import subprocess
 import tempfile
+import threading
 import time
 
 
@@ -78,6 +79,10 @@ def ensure_neo4j_account(login):
     return role, password
 
 
+_CASSANDRA_LOCK = threading.Lock()  # zmiany schematu i ról po kolei: równoległe potrafią rozjechać schemat Cassandry
+_KRB_CC_LOCK = threading.Lock()
+
+
 def ensure_cassandra_account(login):
     """Rola i keyspace o nazwie u<login>, z uprawnieniami tylko do własnego keyspace'u (idempotentnie)."""
     from cassandra.auth import PlainTextAuthProvider
@@ -85,27 +90,28 @@ def ensure_cassandra_account(login):
     from cassandra.policies import RoundRobinPolicy
 
     role, password = cassandra_credentials(login)
-    # protokół i politykę równoważenia podajemy wprost, bo inaczej sterownik loguje ostrzeżenia przy każdym połączeniu
-    cluster = Cluster(
-        [os.environ["CASSANDRA_HOST"]],
-        protocol_version=5,
-        execution_profiles={EXEC_PROFILE_DEFAULT: ExecutionProfile(load_balancing_policy=RoundRobinPolicy())},
-        auth_provider=PlainTextAuthProvider(
-            os.environ["CASSANDRA_ADMIN_USER"], os.environ["CASSANDRA_ADMIN_PASSWORD"]
-        ),
-    )
-    try:
-        session = cluster.connect()
-        session.execute(
-            f"CREATE ROLE IF NOT EXISTS \"{role}\" WITH PASSWORD = '{password}' AND LOGIN = true"
+    with _CASSANDRA_LOCK:
+        # protokół i politykę równoważenia podajemy wprost, bo inaczej sterownik loguje ostrzeżenia przy każdym połączeniu
+        cluster = Cluster(
+            [os.environ["CASSANDRA_HOST"]],
+            protocol_version=5,
+            execution_profiles={EXEC_PROFILE_DEFAULT: ExecutionProfile(load_balancing_policy=RoundRobinPolicy(), request_timeout=60)},
+            auth_provider=PlainTextAuthProvider(
+                os.environ["CASSANDRA_ADMIN_USER"], os.environ["CASSANDRA_ADMIN_PASSWORD"]
+            ),
         )
-        session.execute(
-            f"CREATE KEYSPACE IF NOT EXISTS \"{role}\" WITH replication = "
-            "{'class': 'SimpleStrategy', 'replication_factor': 1}"
-        )
-        session.execute(f"GRANT ALL PERMISSIONS ON KEYSPACE \"{role}\" TO \"{role}\"")
-    finally:
-        cluster.shutdown()
+        try:
+            session = cluster.connect()
+            session.execute(
+                f"CREATE ROLE IF NOT EXISTS \"{role}\" WITH PASSWORD = '{password}' AND LOGIN = true"
+            )
+            session.execute(
+                f"CREATE KEYSPACE IF NOT EXISTS \"{role}\" WITH replication = "
+                "{'class': 'SimpleStrategy', 'replication_factor': 1}"
+            )
+            session.execute(f"GRANT ALL PERMISSIONS ON KEYSPACE \"{role}\" TO \"{role}\"")
+        finally:
+            cluster.shutdown()
     return role, password
 
 
@@ -245,10 +251,11 @@ _KRB_CC = {}  # bilet hdfsadm/* w prywatnym katalogu (tylko root w kontenerze hu
 
 
 def _hdfs_admin_cache():
-    if not _KRB_CC or time.time() - _KRB_CC["at"] > 3600:
-        d = _KRB_CC.get("dir") or tempfile.mkdtemp(prefix="krbcc-")
-        _KRB_CC.update(dir=d, cc=_hdfs_admin_ccache(d), at=time.time())
-    return _KRB_CC["cc"]
+    with _KRB_CC_LOCK:
+        if not _KRB_CC or time.time() - _KRB_CC["at"] > 3600:
+            d = _KRB_CC.get("dir") or tempfile.mkdtemp(prefix="krbcc-")
+            _KRB_CC.update(dir=d, cc=_hdfs_admin_ccache(d), at=time.time())
+        return _KRB_CC["cc"]
 
 
 def _webhdfs(op, path, **params):

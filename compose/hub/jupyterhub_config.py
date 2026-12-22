@@ -358,7 +358,13 @@ if KUBE:
         "resources": {"requests": {"cpu": "50m", "memory": "32Mi"}, "limits": {"memory": "64Mi"}},
     }]
 
-    def kube_pre_spawn(spawner):
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    provisioning = ThreadPoolExecutor(max_workers=8, thread_name_prefix="konta")
+
+    def prepare_student(spawner):
+        """Wszystko, co blokuje (LDAP, konta w bazach, Kerberos, zasoby klastra). Działa w osobnym wątku na kopii danych spawnera."""
         login = spawner.user.name
         if AUTH_MODE != "ldap":
             raise RuntimeError("Kubernetes: obsługiwane jest tylko logowanie przez LDAP")
@@ -372,6 +378,15 @@ if KUBE:
         k8s.ensure_volume(ns, "shared", os.environ.get("NODE_DATA_DIR", "/data") + "/shared-data")
         with open(f"/nss/{login}.passwd") as p, open(f"/nss/{login}.group") as g:
             k8s.apply({"apiVersion": "v1", "kind": "ConfigMap", "metadata": k8s.meta("nss", ns), "data": {"passwd": p.read(), "group": g.read()}})
+        return ns, uid, gid, home
+
+    async def kube_pre_spawn(spawner):
+        # w wątku głównym huba zostają tylko zmiany w obiekcie spawnera; bez tego każdy start zamrażał huba na kilka sekund.
+        # Wątek dostaje zwykłe obiekty zamiast spawnera: baza huba (SQLite) nie pozwala na dostęp z innego wątku
+        draft = SimpleNamespace(user=SimpleNamespace(name=spawner.user.name), log=spawner.log, environment=dict(spawner.environment))
+        ns, uid, gid, home = await asyncio.get_running_loop().run_in_executor(provisioning, prepare_student, draft)
+        spawner.notebook_dir = draft.notebook_dir
+        spawner.environment = draft.environment
         spawner.namespace = ns
         spawner.uid, spawner.gid = uid, gid
         spawner.container_security_context = k8s.CONTAINER_SECURITY

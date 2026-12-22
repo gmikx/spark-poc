@@ -28,7 +28,8 @@ def cassandra_session(keyspace=True):
         c["hosts"],
         port=c["port"],
         protocol_version=5,
-        execution_profiles={EXEC_PROFILE_DEFAULT: ExecutionProfile(load_balancing_policy=RoundRobinPolicy())},
+        # domyślne 10 s to za mało dla CREATE TABLE, gdy wielu studentów zmienia schemat naraz (Cassandra robi to po kolei)
+        execution_profiles={EXEC_PROFILE_DEFAULT: ExecutionProfile(load_balancing_policy=RoundRobinPolicy(), request_timeout=60)},
         auth_provider=PlainTextAuthProvider(c["user"], c["password"]),
     )
     return cluster.connect(c["keyspace"] if keyspace else None)
