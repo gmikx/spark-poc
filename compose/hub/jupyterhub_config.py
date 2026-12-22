@@ -113,10 +113,30 @@ c.DockerSpawner.environment = {
 }
 
 
-def ldap_identity_hook(spawner):
+def loadtest_identity(login):
+    """Konta testu obciążeniowego (k8s/loadtest.py) nie istnieją w LDAP-ie. Wyjątek działa tylko, gdy test zapisał plik znacznika
+    (z terminem ważności), i tylko dla nazw obcNN z uid z zakresu testowego, więc nie pozwala podszyć się pod prawdziwe konto."""
+    import json
+    import re
+    import time
+
+    match = re.fullmatch(r"obc(\d\d)", login)
+    if not KUBE or not match:
+        return None
+    try:
+        with open("/srv/jupyterhub/loadtest.json") as f:
+            marker = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if marker.get("expires", 0) < time.time() or login not in marker.get("users", []):
+        return None
+    uid = 65100 + int(match.group(1))
+    return uid, uid, f"/home/obciazenie/{login}", "/bin/bash"
+
+
+def ldap_identity(login):
     from ldap3 import Connection, Server, Tls
     from ldap3.utils.conv import escape_filter_chars
-
     bind_dn = os.environ.get("LDAP_BIND_DN") or None
     conn = Connection(
         Server(
@@ -131,11 +151,18 @@ def ldap_identity_hook(spawner):
     )
     conn.search(
         USER_SEARCH_BASE or f"ou=people,{os.environ['LDAP_BASE_DN']}",
-        f"(uid={escape_filter_chars(spawner.user.name)})",
+        f"(uid={escape_filter_chars(login)})",
         attributes=["uidNumber", "gidNumber", "homeDirectory", "loginShell"],
     )
     entry = conn.entries[0]
     uid, gid, home = int(entry.uidNumber.value), int(entry.gidNumber.value), entry.homeDirectory.value
+
+    shell = entry.loginShell.value if "loginShell" in entry else "/bin/bash"
+    return uid, gid, home, shell
+
+
+def ldap_identity_hook(spawner):
+    uid, gid, home, shell = loadtest_identity(spawner.user.name) or ldap_identity(spawner.user.name)
     if not os.path.isdir(home):
         try:
             os.makedirs(home)
@@ -145,7 +172,6 @@ def ldap_identity_hook(spawner):
             raise RuntimeError(
                 f"Katalog domowy {home} nie istnieje i nie mozna go utworzyc: {e}"
             ) from e
-    shell = entry.loginShell.value if "loginShell" in entry else "/bin/bash"
     passwd_file = f"/nss/{spawner.user.name}.passwd"
     group_file = f"/nss/{spawner.user.name}.group"
     with open(passwd_file, "w") as f:

@@ -15,7 +15,7 @@ DEFAULTS = {
     "KRB_REALM": "SPARK.EXAMPLE.ORG", "KRB_MASTER_PASSWORD": "demo-master-change-me", "KRB_TLS_PASSWORD": "demo-tls-change-me",
     "KRB_TICKET_LIFETIME": "24h", "KRB_RENEW_LIFETIME": "7d", "KRB_RENEW_INTERVAL": "1800",
     "USER_MEM_LIMIT": "4G", "USER_CPU_LIMIT": "2", "USER_IDLE_TIMEOUT": "900", "KERNEL_IDLE_TIMEOUT": "600", "STUDENT_HOSTNAME": "spark0",
-    "EXECUTOR_MEMORY": "1g", "EXECUTOR_CPU_REQUEST": "250m", "STUDENT_MAX_MEMORY": "14Gi",
+    "EXECUTOR_MEMORY": "1g", "EXECUTOR_MAX": "2", "EXECUTOR_CPU_REQUEST": "250m", "STUDENT_MAX_MEMORY": "14Gi",
     "PUBLIC_HOST": "spark.example.org", "GRAFANA_ADMIN_PASSWORD": "change-me-grafana", "PROMETHEUS_RETENTION": "30d", "LOCAL_NODE_NAME": "spark0",
 }
 
@@ -39,14 +39,30 @@ def load_env(path):
     return values
 
 
+# wartości tajne nie trafiają do manifestów podów (widać je w panelach i "kubectl get -o yaml"), tylko do obiektów Secret
+SECRETS = ("LDAP_BIND_PASSWORD", "LDAP_ADMIN_PASSWORD", "CASSANDRA_ADMIN_PASSWORD", "CASSANDRA_PASSWORD_SECRET", "NEO4J_PASSWORD",
+           "KRB_MASTER_PASSWORD", "KRB_TLS_PASSWORD", "GRAFANA_ADMIN_PASSWORD", "NEO4J_AUTH")
+ENV_SECRET = re.compile(r'\{name: ([^,{}]+), value: "__(%s)__"\}' % "|".join(SECRETS))
+
+
+def secrets(values):
+    data = {**{k: values[k] for k in SECRETS if k != "NEO4J_AUTH"}, "NEO4J_AUTH": "neo4j/" + values["NEO4J_PASSWORD"]}
+    return "".join("---\n" + json.dumps({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "platform", "namespace": ns}, "stringData": data}) + "\n"
+                   for ns in ("spark", "spark-admin"))
+
+
 def render(text, values):
     def repl(m):
         return json.dumps(values[m.group(1)])[1:-1]
+    text = ENV_SECRET.sub(r"{name: \1, valueFrom: {secretKeyRef: {name: platform, key: \2}}}", text)
     return re.sub(r"__([A-Z][A-Z0-9_]*?)__", repl, text)
 
 
 if __name__ == "__main__":
     env = load_env(sys.argv[1])
+    if sys.argv[2] == "--secrets":
+        sys.stdout.write(secrets(env))
+        sys.exit()
     for name in sys.argv[2:]:
         with open(name) as f:
             sys.stdout.write("---\n" + render(f.read(), env))

@@ -102,6 +102,8 @@ def spark_conf(ns, extra=()):
         ("spark.kubernetes.executor.podTemplateContainerName", "spark-kubernetes-executor"),
         ("spark.kubernetes.executor.request.cores", os.environ.get("EXECUTOR_CPU_REQUEST", "250m")),
         ("spark.executor.memory", os.environ.get("EXECUTOR_MEMORY", "1g")),
+        # mniej niż w spark-defaults.conf (4): na jednej maszynie wielu studentów naraz dławiło procesor (test-obciazenie.py)
+        ("spark.dynamicAllocation.maxExecutors", os.environ.get("EXECUTOR_MAX") or "2"),
         ("spark.authenticate", "true"),
         # Spark sam pobiera i odnawia tokeny delegacyjne HDFS z biletu w pamięci podręcznej i przekazuje je executorom
         ("spark.kerberos.renewal.credentials", "ccache"),

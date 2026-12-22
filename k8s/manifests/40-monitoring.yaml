@@ -90,6 +90,7 @@ spec:
         - name: prometheus
           image: spark/prometheus:latest
           imagePullPolicy: Never
+          resources: {requests: {cpu: 250m}}
           args:
             - --config.file=/etc/prometheus-k8s/prometheus.yml
             - --storage.tsdb.path=/prometheus
@@ -97,6 +98,7 @@ spec:
             - --web.listen-address=0.0.0.0:9090
             - --web.external-url=https://__PUBLIC_HOST__/admin/prometheus/
             - --web.route-prefix=/
+            - --web.enable-remote-write-receiver   # wyniki testu obciążeniowego (k6)
           volumeMounts: [{name: data, mountPath: /prometheus}, {name: config, mountPath: /etc/prometheus-k8s}]
       volumes:
         - {name: data, hostPath: {path: /data/prometheus-data, type: DirectoryOrCreate}}
@@ -125,6 +127,7 @@ spec:
         - name: grafana
           image: spark/grafana:latest
           imagePullPolicy: Never
+          resources: {requests: {cpu: 100m}}
           env:
             - {name: GF_SERVER_ROOT_URL, value: "https://__PUBLIC_HOST__/admin/grafana/"}
             - {name: GF_SERVER_SERVE_FROM_SUB_PATH, value: "true"}
@@ -184,6 +187,7 @@ spec:
         - name: admin-auth
           image: spark-admin-auth:latest
           imagePullPolicy: Never
+          resources: {requests: {cpu: 50m}}
           env:
             - {name: LDAP_URI, value: "__LDAP_URI__"}
             - {name: LDAP_BASE_DN, value: "__LDAP_BASE_DN__"}
@@ -215,6 +219,7 @@ spec:
         - name: ui-proxy
           image: spark/hdfs-ui:latest
           imagePullPolicy: Never
+          resources: {requests: {cpu: 50m}}
           env:
             - {name: KRB5_CONFIG, value: /etc/krb5/krb5.conf}
             - {name: UI_NAMENODE, value: "http://namenode:9870"}
@@ -246,7 +251,55 @@ spec:
         - name: dashboard
           image: spark/dashboard:latest
           imagePullPolicy: Never
+          resources: {requests: {cpu: 50m}}
           env:
             - {name: SPAWNER, value: kube}
             - {name: LOCAL_NODE_NAME, value: "__LOCAL_NODE_NAME__"}
           readinessProbe: {tcpSocket: {port: 8088}, periodSeconds: 5}
+---
+# Headlamp (panel klastra) pod /admin/headlamp/. Logowanie robi nginx + admin-auth, a Headlamp każdego wpuszczonego obsługuje swoim kontem,
+# które ma TYLKO ODCZYT i nie widzi sekretów. Dostęp sieciowy tylko z nginx (i z przestrzeni spark-admin).
+apiVersion: v1
+kind: Service
+metadata: {name: headlamp, namespace: spark-admin}
+spec: {selector: {app: headlamp}, ports: [{port: 4466}]}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: headlamp, namespace: spark-admin}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: spark-headlamp-view}
+rules:
+  - {apiGroups: [""], resources: [pods, pods/log, services, endpoints, namespaces, nodes, events, configmaps, persistentvolumes, persistentvolumeclaims, resourcequotas, limitranges, serviceaccounts], verbs: [get, list, watch]}
+  - {apiGroups: [apps], resources: [deployments, replicasets, daemonsets, statefulsets], verbs: [get, list, watch]}
+  - {apiGroups: [batch], resources: [jobs, cronjobs], verbs: [get, list, watch]}
+  - {apiGroups: [networking.k8s.io], resources: [networkpolicies, ingresses], verbs: [get, list, watch]}
+  - {apiGroups: [rbac.authorization.k8s.io], resources: [roles, rolebindings, clusterroles, clusterrolebindings], verbs: [get, list, watch]}
+  - {apiGroups: [scheduling.k8s.io], resources: [priorityclasses], verbs: [get, list, watch]}
+  - {apiGroups: [events.k8s.io], resources: [events], verbs: [get, list, watch]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: spark-headlamp-view}
+subjects: [{kind: ServiceAccount, name: headlamp, namespace: spark-admin}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: spark-headlamp-view}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: headlamp, namespace: spark-admin}
+spec:
+  selector: {matchLabels: {app: headlamp}}
+  template:
+    metadata: {labels: {app: headlamp}}
+    spec:
+      enableServiceLinks: false
+      serviceAccountName: headlamp
+      containers:
+        - name: headlamp
+          image: ghcr.io/headlamp-k8s/headlamp:v0.47.0
+          imagePullPolicy: IfNotPresent
+          resources: {requests: {cpu: 50m}}
+          args: [-in-cluster, -base-url=/admin/headlamp, -unsafe-use-service-account-token, -plugins-dir=/headlamp/plugins]
+          readinessProbe: {tcpSocket: {port: 4466}, periodSeconds: 5}

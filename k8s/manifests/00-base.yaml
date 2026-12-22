@@ -1,3 +1,4 @@
+# Usługi mają rezerwacje CPU: pod bez nich (BestEffort) dostaje wagę 1 i pod obciążeniem studentów prawie nie dostaje procesora.
 # Przestrzenie nazw platformy: "spark" (usługi, do których sięgają sesje) i "spark-admin" (monitoring i panele, niewidoczne dla studentów).
 # Przestrzenie studentów (student-<login>) tworzą hub i bramka SSH (compose/provision/k8s_student.py).
 apiVersion: v1
@@ -117,7 +118,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: from-proxy, namespace: spark-admin}
 spec:
-  podSelector: {matchExpressions: [{key: app, operator: In, values: [grafana, prometheus, admin-auth, dashboard, ui-proxy]}]}
+  podSelector: {matchExpressions: [{key: app, operator: In, values: [grafana, prometheus, admin-auth, dashboard, ui-proxy, headlamp]}]}
   ingress:
     - from:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: spark}}

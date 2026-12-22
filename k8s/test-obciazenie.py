@@ -31,8 +31,12 @@ try:
     builder = SparkSession.builder.appName("obciazenie").config("spark.ui.showConsoleProgress", "false")
     for kv in sys.argv[2:]: builder = builder.config(*kv.split("=", 1))
     spark = builder.getOrCreate(); sc = spark.sparkContext
-    c = sparkdb.cassandra_session(); c.execute("CREATE TABLE IF NOT EXISTS o (id int PRIMARY KEY, v text)")
+    c = sparkdb.cassandra_session()
+    # zmiany schematu (CREATE TABLE) wielu studentów naraz Cassandra wykonuje po kolei i bywają dłuższe niż domyślne 10 s sterownika
+    t = time.time(); c.execute("CREATE TABLE IF NOT EXISTS o (id int PRIMARY KEY, v text)", timeout=120); out["create_s"] = round(time.time() - t, 1)
+    t = time.time()
     for i in range(200): c.execute("INSERT INTO o (id, v) VALUES (%s, %s)", (i, "x" * 100))
+    out["insert200_s"] = round(time.time() - t, 1)
     def burn(x):
         import math
         return sum(math.sqrt(i) for i in range(1_500_000)) > 0
@@ -112,6 +116,11 @@ class Sampler(threading.Thread):
             self.stop.wait(5)
 
 
+def platform_restarts():
+    return sum(c.get("restartCount", 0) for p in pods() if p["metadata"]["namespace"].startswith("spark")
+               for c in p["status"].get("containerStatuses", []))
+
+
 def run_level(n, args):
     created = time.time()
     hub_py("sesje", str(n), args.login)
@@ -122,6 +131,7 @@ def run_level(n, args):
             if is_test(p) and p["metadata"]["name"] == "session" and ready(p):
                 ready_at.setdefault(ns, time.time() - created)
         time.sleep(2)
+    restarts_before = platform_restarts()
     sampler = Sampler()
     sampler.start()
 
@@ -141,7 +151,7 @@ def run_level(n, args):
     sampler.stop.set()
     sampler.join()
 
-    restarts = sum(c.get("restartCount", 0) for p in pods() if p["metadata"]["namespace"].startswith("spark") for c in p["status"].get("containerStatuses", []))
+    restarts = platform_restarts() - restarts_before
     ooms = sum(c.get("lastState", {}).get("terminated", {}).get("reason") == "OOMKilled"
                for p in pods() if is_test(p) for c in p["status"].get("containerStatuses", []))
     k("delete", "pods", "-A", "-l", "app=session", "--field-selector", f"metadata.namespace!=student-{args.login}", "--wait=true", timeout=600)
@@ -161,6 +171,8 @@ def run_level(n, args):
         "executory_na_sesję": [min(r["executory"] for r in ok), round(statistics.median(r["executory"] for r in ok), 1)] if ok else None,
         "executory_naraz_max": max(d["executory_dzialajace"]), "pody_czekające_max": max(d["pody_czekajace"]),
         "ram_max_gb": round(max(d["ram_gb"]), 1), "load_max": max(d["load"]), "hub_ms_max": round(max(d["hub_ms"])),
+        "create_table_s_max": max((r.get("create_s", 0) for r in results), default=0),
+        "insert_200_s_max": max((r.get("insert200_s", 0) for r in results), default=0),
         "restarty_platformy": restarts, "oom_sesji": ooms,
         "błędy": sorted({r["blad"] for r in results if not r["ok"]})[:3],
     }

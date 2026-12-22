@@ -49,6 +49,7 @@ spec:
         - name: jupyterhub
           image: spark-jupyterhub:latest
           imagePullPolicy: Never
+          resources: {requests: {cpu: 500m}}
           env:
             - {name: SPAWNER, value: kube}
             - {name: SINGLEUSER_IMAGE, value: "spark/spark-node:latest"}
@@ -60,6 +61,7 @@ spec:
             - {name: KERNEL_IDLE_TIMEOUT, value: "__KERNEL_IDLE_TIMEOUT__"}
             - {name: STUDENT_HOSTNAME, value: "__STUDENT_HOSTNAME__"}
             - {name: EXECUTOR_MEMORY, value: "__EXECUTOR_MEMORY__"}
+            - {name: EXECUTOR_MAX, value: "__EXECUTOR_MAX__"}
             - {name: EXECUTOR_CPU_REQUEST, value: "__EXECUTOR_CPU_REQUEST__"}
             - {name: STUDENT_MAX_MEMORY, value: "__STUDENT_MAX_MEMORY__"}
             - {name: AUTH_MODE, value: ldap}
@@ -129,6 +131,7 @@ spec:
             - {name: SPAWNER, value: kube}
             - {name: K8S_SA_DIR, value: /run/spark-sa}
             - {name: EXECUTOR_MEMORY, value: "__EXECUTOR_MEMORY__"}
+            - {name: EXECUTOR_MAX, value: "__EXECUTOR_MAX__"}
             - {name: EXECUTOR_CPU_REQUEST, value: "__EXECUTOR_CPU_REQUEST__"}
             - {name: STUDENT_MAX_MEMORY, value: "__STUDENT_MAX_MEMORY__"}
             - {name: LDAP_URI, value: "__LDAP_URI__"}
@@ -189,6 +192,7 @@ spec:
         - name: proxy
           image: spark-proxy:latest
           imagePullPolicy: Never
+          resources: {requests: {cpu: 100m}}
           env:
             - {name: PUBLIC_HOST, value: "__PUBLIC_HOST__"}
             - {name: PUBLIC_HDFS_UI_UPSTREAM, value: "http://ui-proxy.spark-admin.svc.cluster.local:8080"}

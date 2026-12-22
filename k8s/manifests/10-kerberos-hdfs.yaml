@@ -47,6 +47,7 @@ spec:
         - name: kdc
           image: spark/kerberos:latest
           imagePullPolicy: Never
+          resources: {requests: {cpu: 100m}}
           args: [kdc]
           env:
             - {name: KRB_REALM, value: "__KRB_REALM__"}
@@ -77,6 +78,7 @@ spec:
         - name: kadmin
           image: spark/kerberos:latest
           imagePullPolicy: Never
+          resources: {requests: {cpu: 50m}}
           args: [kadmin]
           env:
             - {name: KRB_REALM, value: "__KRB_REALM__"}
@@ -119,6 +121,7 @@ spec:
         - name: namenode
           image: spark/hdfs:latest
           imagePullPolicy: Never
+          resources: {requests: {cpu: 500m}}
           args: [hdfs, namenode]
           securityContext: {runAsUser: 0, runAsGroup: 0}
           env:
@@ -196,6 +199,7 @@ spec:
         - name: datanode
           image: spark/hdfs:latest
           imagePullPolicy: Never
+          resources: {requests: {cpu: 250m}}
           args: [hdfs, datanode]
           securityContext: {runAsUser: 0, runAsGroup: 0}
           env:
@@ -259,6 +263,7 @@ spec:
         - name: datanode2
           image: spark/hdfs:latest
           imagePullPolicy: Never
+          resources: {requests: {cpu: 250m}}
           args: [hdfs, datanode]
           securityContext: {runAsUser: 0, runAsGroup: 0}
           env:
@@ -322,6 +327,7 @@ spec:
         - name: httpfs
           image: spark/hdfs:latest
           imagePullPolicy: Never
+          resources: {requests: {cpu: 100m}}
           args: [hdfs, httpfs]
           securityContext: {runAsUser: 0, runAsGroup: 0}
           env:

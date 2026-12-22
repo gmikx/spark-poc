@@ -7,6 +7,7 @@
 #   ./stack.sh logs <usługa>
 #   ./stack.sh down        usuń klaster (dane w katalogu danych zostają)
 #   ./stack.sh kubectl ... polecenie kubectl w klastrze
+#   ./stack.sh loadtest [N] test obciążeniowy k6 z N studentami testowymi (wyniki w Grafanie)
 #
 # Zmienne: ENV_FILE (domyślnie ../compose/.env), K8S_DATA (katalog lub wolumen Dockera z danymi; domyślnie DATA_DIR z .env),
 # K3S_STORE (obrazy i stan k3s), PORT_BASE (przesunięcie portów na hoście, np. 10000 do testów obok działającego stosu).
@@ -30,7 +31,7 @@ BIND=$(envv BIND_ADDR 0.0.0.0)
 # pamięć i rdzenie, których pody studentów nie mogą zająć (usługi platformy nie mają sztywnych rezerwacji): na dużym serwerze więcej
 TOTAL_GB=$(( $(docker info --format '{{.MemTotal}}') / 1073741824 ))
 RESERVED_MEMORY=$(envv K8S_RESERVED_MEMORY "$( ((TOTAL_GB > 48)) && echo 24Gi || echo 512Mi )")
-RESERVED_CPU=$(envv K8S_RESERVED_CPU "$( ((TOTAL_GB > 48)) && echo 4 || echo 500m )")
+RESERVED_CPU=$(envv K8S_RESERVED_CPU 500m)   # rdzenie dla usług rezerwują same manifesty
 WEB_BIND=${WEB_BIND_ADDR:-$(envv WEB_BIND_ADDR 127.0.0.1)}
 SSH_BIND=${SSH_BIND_ADDR:-$(envv SSH_BIND_ADDR "$BIND")}
 
@@ -40,7 +41,7 @@ for f in compose.yaml compose.ldap.yaml compose.ssh.yaml compose.proxy.yaml comp
 done
 BUILT=(spark/spark-node:latest spark/ssh-gateway:latest spark-jupyterhub:latest spark/hdfs:latest spark/kerberos:latest spark-admin-auth:latest
        spark-proxy:latest spark/prometheus:latest spark/grafana:latest spark/dashboard:latest spark/hdfs-ui:latest)
-EXTERNAL=(cassandra:5.0 neo4j:5-community prom/node-exporter:v1.8.2)
+EXTERNAL=(cassandra:5.0 neo4j:5-community prom/node-exporter:v1.8.2 ghcr.io/headlamp-k8s/headlamp:v0.47.0 grafana/k6:2.4.0)
 [ "$LDAP_URI" = ldap://openldap ] && EXTERNAL+=(osixia/openldap:1.5.0)
 
 k() { docker exec -i "$NAME" kubectl "$@"; }
@@ -91,7 +92,7 @@ import_images() {
   done
   # obrazy publiczne pobiera sam containerd (docker save obrazu wieloplatformowego nie daje się zaimportować)
   for img in "${EXTERNAL[@]}"; do
-    id=$([[ ${img%%/*} == "$img" ]] && echo "docker.io/library/$img" || echo "docker.io/$img")
+    case "$img" in *.*/*) id=$img ;; */*) id=docker.io/$img ;; *) id=docker.io/library/$img ;; esac
     docker exec "$NAME" crictl inspecti -q "$id" >/dev/null 2>&1 && continue
     echo "pobieram obraz $img"
     docker exec "$NAME" crictl pull "$id" >/dev/null
@@ -107,6 +108,7 @@ apply() {
   fi
   python3 render.py "$ENV_FILE" manifests/00-base.yaml | k apply -f - >/dev/null
   python3 configs.py | k apply -f - >/dev/null
+  python3 render.py "$ENV_FILE" --secrets | k apply -f - >/dev/null
   local files=(manifests/10-kerberos-hdfs.yaml manifests/20-databases.yaml manifests/30-hub-ssh-proxy.yaml manifests/40-monitoring.yaml)
   [ "$LDAP_URI" = ldap://openldap ] && files+=(manifests/05-ldap-demo.yaml)
   python3 render.py "$ENV_FILE" "${files[@]}" | k apply -f - >/dev/null
@@ -161,5 +163,6 @@ case "${1:-status}" in
     done ;;
   logs) k -n "$(k get deploy -A --no-headers | awk -v n="$2" '$2==n{print $1}')" logs "deploy/$2" --all-containers --tail=200 ;;
   kubectl) shift; k "$@" ;;
-  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  loadtest) shift; K3S_NAME="$NAME" PORT_BASE="$PORT_BASE" exec ./loadtest.py "$@" ;;
+  *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

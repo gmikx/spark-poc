@@ -8,9 +8,16 @@ To samo środowisko co przy Compose (`../stack.sh`), ale sesje studentów i exec
 ```
 Konfiguracja: ten sam `compose/.env`. Obrazy buduje Compose (te same pliki `compose/`), `stack.sh` importuje je do k3s.
 
+## Panel klastra i test obciążeniowy
+- **Headlamp:** `/admin/headlamp/` (logowanie jak do pozostałych paneli). Tylko odczyt, bez sekretów.
+- **Test k6:** `./stack.sh loadtest 15` (opcje `--czas`, `--rozbieg`). k6 przechodzi drogą przeglądarki: nginx, hub, start sesji, kernel przez
+  WebSocket, komórki ze Sparkiem, HDFS i Cassandrą. Na żywo w Grafanie (pulpit "Test obciążeniowy"), raport HTML w `<DANE>/k8s/k6/`.
+  Na czas testu hub przyjmuje konta `obcNN` bez LDAP (tylko przez tokeny, z terminem ważności); po teście są usuwane z danymi.
+- `./test-obciazenie.py <login>` to prostszy test samego klastra (bez huba i nginx).
+
 ## Co jest inaczej niż w Compose
 - **Nie ma mastera ani workerów Sparka.** Executory to pody w przestrzeni studenta (tworzy je sterownik w sesji lub na bramce SSH),
-  z limitami na studenta (`STUDENT_MAX_MEMORY`, `EXECUTOR_MEMORY`). Nie ma więc strony `/admin/spark/`; executory widać w panelu
+  z limitami na studenta (`STUDENT_MAX_MEMORY`, `EXECUTOR_MEMORY`, `EXECUTOR_MAX`: domyślnie 2 executory). Nie ma więc strony `/admin/spark/`; executory widać w panelu
   topologii i w Grafanie.
 - **Izolacja:** osobna przestrzeń nazw, RBAC, Pod Security `restricted`, NetworkPolicy, w podzie tylko własny katalog domowy.
   Tokeny HDFS rozdaje executorom sam Spark (wtyczka `KrbTokenPlugin` nie jest używana).

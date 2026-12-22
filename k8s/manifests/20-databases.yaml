@@ -41,6 +41,7 @@ spec:
         - name: cassandra
           image: cassandra:5.0
           imagePullPolicy: IfNotPresent
+          resources: {requests: {cpu: "2"}}
           command:
             - sh
             - -c
@@ -77,8 +78,9 @@ spec:
         - name: neo4j
           image: neo4j:5-community
           imagePullPolicy: IfNotPresent
+          resources: {requests: {cpu: "1"}}
           env:
-            - {name: NEO4J_AUTH, value: "neo4j/__NEO4J_PASSWORD__"}
+            - {name: NEO4J_AUTH, value: "__NEO4J_AUTH__"}
             - {name: NEO4J_server_memory_heap_initial__size, value: "__NEO4J_HEAP__"}
             - {name: NEO4J_server_memory_heap_max__size, value: "__NEO4J_HEAP__"}
             - {name: NEO4J_server_memory_pagecache_size, value: "__NEO4J_PAGECACHE__"}
